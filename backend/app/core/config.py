@@ -1,7 +1,18 @@
 from functools import lru_cache
-from typing import List
+from typing import List, Literal
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def normalize_database_url(url: str) -> str:
+    """Normalize Railway/Heroku postgres:// or postgresql:// URLs to psycopg v3."""
+    trimmed = url.strip()
+    if trimmed.startswith("postgres://"):
+        return "postgresql+psycopg://" + trimmed[len("postgres://") :]
+    if trimmed.startswith("postgresql://") and not trimmed.startswith("postgresql+"):
+        return "postgresql+psycopg://" + trimmed[len("postgresql://") :]
+    return trimmed
 
 
 class Settings(BaseSettings):
@@ -19,6 +30,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 720
     COOKIE_NAME: str = "pact_access_token"
     COOKIE_SECURE: bool = False
+    COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
 
     LLM_PROVIDER: str = "deterministic"
     OLLAMA_BASE_URL: str = "http://localhost:11434"
@@ -28,6 +40,14 @@ class Settings(BaseSettings):
     DEMO_STEP_DELAY_SECONDS: float = 0.45
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
     RATE_LIMIT_ENABLED: bool = True
+    STATIC_FRONTEND_DIR: str = ""
+
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def _normalize_db_url(cls, value: str) -> str:
+        if isinstance(value, str):
+            return normalize_database_url(value)
+        return value
 
     @property
     def cors_origin_list(self) -> List[str]:

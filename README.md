@@ -97,6 +97,26 @@ docker compose exec backend python -m app.seed.seed_data --reset
 ```
 Or click **Reset Demo Data** on the **Settings** page in the UI.
 
+## Deploying to Railway
+
+PACT is configured for Railway out of the box with both a **Single-Service** option (recommended) and a **Two-Service** option.
+
+### Option 1: Single-Service + PostgreSQL (Recommended)
+Uses the root [`Dockerfile`](Dockerfile) and [`railway.toml`](railway.toml) to serve the React SPA, FastAPI API, and SSE streams on a single Railway URL (no CORS or proxy wiring needed):
+
+1. Create a new Railway project from this GitHub repository (leave **Root Directory** at `/`).
+2. Add a **PostgreSQL** database service in the same Railway project.
+3. In the app service **Variables**, set:
+   - `DATABASE_URL=${{Postgres.DATABASE_URL}}` (Railway `postgres://` / `postgresql://` URLs are automatically normalized to `postgresql+psycopg://`)
+   - `SECRET_KEY=<strong-random-32+-char-secret>`
+   - `COOKIE_SECURE=true`
+   - `LLM_PROVIDER=deterministic`
+4. Deploy. Railway builds the container, runs `alembic upgrade head` + idempotent demo seeding, and verifies `/health`.
+
+### Option 2: Split Frontend + Backend Services
+- **Backend service:** Set Root Directory to `/backend` (uses [`backend/railway.toml`](backend/railway.toml)), link `DATABASE_URL`, and set `SECRET_KEY`, `COOKIE_SECURE=true`, and `CORS_ORIGINS`.
+- **Frontend service:** Set Root Directory to `/frontend` (uses [`frontend/railway.toml`](frontend/railway.toml)), and set `BACKEND_URL` to your backend service URL (e.g. `http://pact-backend.railway.internal:8000` or your backend's `https://...` domain). Keep backend `numReplicas = 1` so in-memory SSE streams remain consistent.
+
 ## Local development & test commands
 
 ### Backend tests (Pytest)

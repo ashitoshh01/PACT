@@ -19,7 +19,7 @@ def _set_session_cookie(response: Response, token: str) -> None:
         key=settings.COOKIE_NAME,
         value=token,
         httponly=True,
-        samesite="lax",
+        samesite=settings.COOKIE_SAMESITE,
         secure=settings.COOKIE_SECURE,
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         path="/",

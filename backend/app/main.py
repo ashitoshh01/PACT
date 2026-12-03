@@ -1,7 +1,10 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -18,6 +21,17 @@ async def lifespan(_app: FastAPI):
     with SessionLocal() as db:
         seed_all(db, include_demo_history=True)
     yield
+
+
+def _resolve_static_dir(configured_dir: str) -> Path | None:
+    candidates = []
+    if configured_dir:
+        candidates.append(Path(configured_dir))
+    candidates.append(Path("/app/static_frontend"))
+    for candidate in candidates:
+        if candidate.is_dir() and (candidate / "index.html").is_file():
+            return candidate.resolve()
+    return None
 
 
 def create_app() -> FastAPI:
@@ -52,6 +66,21 @@ def create_app() -> FastAPI:
     app.include_router(policies.router, prefix=settings.API_PREFIX)
     app.include_router(incidents.router, prefix=settings.API_PREFIX)
     app.include_router(redteam.router, prefix=settings.API_PREFIX)
+
+    static_dir = _resolve_static_dir(settings.STATIC_FRONTEND_DIR)
+    if static_dir is not None:
+        assets_dir = static_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa(full_path: str):
+            if full_path.startswith("api/") or full_path == "api":
+                raise HTTPException(status_code=404, detail="Not Found")
+            target = (static_dir / full_path).resolve()
+            if full_path and target.is_file() and target.is_relative_to(static_dir):
+                return FileResponse(target)
+            return FileResponse(static_dir / "index.html")
 
     return app
 
