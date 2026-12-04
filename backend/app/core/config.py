@@ -1,8 +1,12 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import List, Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+ROOT_ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
 
 
 def normalize_database_url(url: str) -> str:
@@ -18,7 +22,11 @@ def normalize_database_url(url: str) -> str:
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=(".env", str(ROOT_ENV_FILE)),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     APP_NAME: str = "PACT"
     APP_VERSION: str = "1.0.0"
@@ -33,6 +41,11 @@ class Settings(BaseSettings):
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
 
     LLM_PROVIDER: str = "deterministic"
+    GPT_API_KEY: str = ""
+    OPENAI_API_KEY: str = ""
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    OPENAI_MODEL: str = "gpt-4o-mini"
+    OPENAI_TIMEOUT_SECONDS: float = 30.0
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.2:3b"
     OLLAMA_TIMEOUT_SECONDS: float = 15.0
@@ -41,6 +54,11 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
     RATE_LIMIT_ENABLED: bool = True
     STATIC_FRONTEND_DIR: str = ""
+
+    @property
+    def effective_openai_api_key(self) -> str:
+        """Return whichever OpenAI/GPT API key env var is populated."""
+        return (self.GPT_API_KEY or self.OPENAI_API_KEY).strip()
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

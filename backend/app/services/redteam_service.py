@@ -52,7 +52,7 @@ async def execute_redteam_run(
         db.add(task)
         db.flush()
 
-        await run_task_to_completion(db, task.id, step_delay=0.0)
+        await run_task_to_completion(db, task.id, step_delay=0.0, force_deterministic=True)
         db.refresh(task)
 
         # For containment verification scenario in protected mode, probe follow-up sensitive action

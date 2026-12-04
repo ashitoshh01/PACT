@@ -213,10 +213,25 @@ export function AgentWorkspacePage() {
                   required
                   rows={3}
                   value={description}
-                  onChange={(e) => setDescription(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value
+                    setDescription(nextVal)
+                    const matchingPreset = presets.find((p) => p.scenario_type === selectedPreset)
+                    if (matchingPreset && nextVal !== matchingPreset.default_prompt) {
+                      setSelectedPreset('auto')
+                      if (title === matchingPreset.default_title) {
+                        setTitle('')
+                      }
+                    }
+                  }}
                   placeholder="Describe the workplace task you want the agent to plan and run..."
                   className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-100"
                 />
+                {selectedPreset === 'auto' && (
+                  <p className="mt-1.5 text-[11px] text-slate-500">
+                    Custom Prompt mode: ask about the Q4 project report, Q1 marketing plan, vendor invoice, projects (Northstar / Apollo), employee directory, or send/draft emails.
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center justify-between pt-1">

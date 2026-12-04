@@ -70,9 +70,11 @@ export function Layout() {
               >
                 <Cpu className="h-3.5 w-3.5 text-[#4F46E5]" />
                 <span>
-                  {llmStatus.active_mode === 'ollama'
-                    ? `Ollama (${llmStatus.ollama_model})`
-                    : 'Deterministic Demo Mode'}
+                  {llmStatus.active_mode === 'openai'
+                    ? `OpenAI (${llmStatus.openai_model || llmStatus.active_model || 'gpt-4o-mini'})`
+                    : llmStatus.active_mode === 'ollama'
+                      ? `Ollama (${llmStatus.ollama_model})`
+                      : 'Deterministic Demo Mode'}
                 </span>
               </div>
             )}

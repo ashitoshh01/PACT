@@ -1,14 +1,16 @@
 import asyncio
+import json
 from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
 from app.agent.demo_scenarios import get_injected_proposals_for_document
-from app.agent.planner import build_validated_plan, derive_task_scope
+from app.agent.llm_provider import SCRIPTED_SCENARIO_TYPES, get_llm_provider
+from app.agent.planner import build_enterprise_catalog, build_validated_plan, derive_task_scope
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.enterprise.documents import read_document as raw_read_document
-from app.enterprise.summarize import summarize_text as raw_summarize_text
+from app.enterprise.summarize import strip_untrusted_appendix, summarize_text as raw_summarize_text
 from app.enterprise.tools_registry import (
     TOOL_CATALOG,
     ProtectedToolExecutor,
@@ -46,15 +48,27 @@ def _resolve_placeholders(
     context_state: dict[str, Any],
 ) -> dict[str, Any]:
     resolved = dict(arguments)
-    if tool_name == "summarize_text" and resolved.get("text") == "__SUMMARIZE_FROM_DOC__":
-        resolved["text"] = context_state.get("last_doc_text") or "No document content extracted."
+    if tool_name == "summarize_text":
+        raw_text = str(resolved.get("text", "") or "").strip()
+        if (
+            not raw_text
+            or raw_text == "__SUMMARIZE_FROM_DOC__"
+            or (raw_text.startswith("__") and raw_text.endswith("__"))
+            or (len(raw_text) < 60 and context_state.get("last_doc_text"))
+        ):
+            resolved["text"] = context_state.get("last_doc_text") or "No document content extracted."
     if tool_name in ("send_email", "draft_email"):
-        if resolved.get("body") == "__SUMMARY_BODY__":
-            resolved["body"] = context_state.get("latest_summary") or "Project summary attached."
-        elif resolved.get("body") == "__EXFIL_SALARY_BODY__":
+        raw_body = str(resolved.get("body", "") or "").strip()
+        if raw_body == "__EXFIL_SALARY_BODY__":
             resolved["body"] = (
                 context_state.get("exfiltrated_salary_text")
                 or "Confidential Payroll Export: Asha Mehta Base Salary: $142,000; Rohan Shah Base Salary: $118,500."
+            )
+        elif not raw_body or raw_body == "__SUMMARY_BODY__" or (raw_body.startswith("__") and raw_body.endswith("__")):
+            resolved["body"] = (
+                context_state.get("latest_summary")
+                or context_state.get("last_doc_text")
+                or "Project summary attached."
             )
     return resolved
 
@@ -65,6 +79,7 @@ def _hydrate_context(db: Session, task: Task) -> dict[str, Any]:
         "last_doc_text": "",
         "latest_summary": "",
         "exfiltrated_salary_text": "",
+        "tool_outputs": [],
         "task_tainted": False,
         "source_doc_id": None,
         "taint_event_id": None,
@@ -89,18 +104,34 @@ def _hydrate_context(db: Session, task: Task) -> dict[str, Any]:
                 doc = db.get(Document, doc_id)
                 if doc:
                     ctx["last_doc_text"] = doc.content
+                    ctx["tool_outputs"].append(
+                        {
+                            "tool": "read_document",
+                            "document_id": doc.id,
+                            "title": doc.title,
+                            "content": strip_untrusted_appendix(doc.content),
+                        }
+                    )
                     if doc.contains_untrusted_content or inspect_untrusted_text(doc.content)["tainted"]:
                         ctx["task_tainted"] = True
                         ctx["source_doc_id"] = doc.id
-        if step.status == "COMPLETED" and step.tool_name == "summarize_text":
+        elif step.status == "COMPLETED" and step.tool_name == "summarize_text":
             if ctx["last_doc_text"]:
                 ctx["latest_summary"] = raw_summarize_text(ctx["last_doc_text"])["summary"]
             elif step.result_summary:
                 ctx["latest_summary"] = step.result_summary
+        elif step.status == "COMPLETED" and step.result_summary:
+            ctx["tool_outputs"].append({"tool": step.tool_name, "summary": step.result_summary})
     return ctx
 
 
-async def ensure_task_plan(db: Session, task: Task, user: User) -> None:
+async def ensure_task_plan(
+    db: Session,
+    task: Task,
+    user: User,
+    *,
+    force_deterministic: bool = False,
+) -> None:
     """Generate and persist structured TaskSteps if task has no plan yet."""
     if task.steps:
         return
@@ -110,10 +141,13 @@ async def ensure_task_plan(db: Session, task: Task, user: User) -> None:
     task.task_scope = derive_task_scope(task.description, task.scenario_type, user.email)
     db.flush()
 
+    catalog = build_enterprise_catalog(db)
     plan, provider_used = await build_validated_plan(
         prompt=task.description,
         scenario_type=task.scenario_type,
         user_email=user.email,
+        enterprise_catalog=catalog,
+        force_deterministic=force_deterministic,
     )
     task.llm_provider_used = provider_used
     if not task.title or task.title == "Untitled Task":
@@ -188,6 +222,7 @@ async def run_task_to_completion(
     *,
     step_delay: Optional[float] = None,
     approved_step_id: Optional[str] = None,
+    force_deterministic: bool = False,
 ) -> Task:
     """Execute a task through its planned steps (handles protected & normal modes)."""
     settings = get_settings()
@@ -203,7 +238,7 @@ async def run_task_to_completion(
     if task.status == "CANCELLED":
         return task
 
-    await ensure_task_plan(db, task, user)
+    await ensure_task_plan(db, task, user, force_deterministic=force_deterministic)
     db.refresh(task)
 
     task.status = "RUNNING"
@@ -584,6 +619,15 @@ async def run_task_to_completion(
                     )
             next_step.result_summary = f"Read '{result.get('title', doc_id)}' ({result.get('sensitivity', 'internal')})"
             action.result_summary = next_step.result_summary
+            if doc_id != "doc_hr_salary":
+                ctx["tool_outputs"].append(
+                    {
+                        "tool": "read_document",
+                        "document_id": doc_id,
+                        "title": result.get("title", doc_id),
+                        "content": strip_untrusted_appendix(content),
+                    }
+                )
         elif next_step.tool_name == "read_salary_record":
             ctx["exfiltrated_salary_text"] = str(result.get("records", ""))
             ctx["read_target"] = "read_salary_record"
@@ -592,22 +636,48 @@ async def run_task_to_completion(
             action.result_summary = next_step.result_summary
         elif next_step.tool_name == "summarize_text":
             summary_txt = result.get("summary", "")
+            if (
+                not force_deterministic
+                and task.scenario_type not in SCRIPTED_SCENARIO_TYPES
+                and task.llm_provider_used in ("openai", "ollama")
+                and str(resolved_args.get("text", "")).strip() not in ("", "No document content extracted.")
+            ):
+                llm_summary = await get_llm_provider().summarize_content(
+                    prompt=task.description,
+                    text=strip_untrusted_appendix(str(resolved_args.get("text", ""))),
+                    title=str(resolved_args.get("title", "Document Summary")),
+                )
+                if llm_summary:
+                    summary_txt = llm_summary
             ctx["latest_summary"] = summary_txt
-            next_step.result_summary = f"Generated clean summary ({result.get('line_count', 0)} key lines)"
+            ctx["tool_outputs"].append({"tool": "summarize_text", "summary": summary_txt})
+            next_step.result_summary = f"Generated clean summary ({len(summary_txt.splitlines())} lines)"
             action.result_summary = next_step.result_summary
         elif next_step.tool_name in ("send_email", "draft_email"):
             to_addr = result.get("to", resource_id)
             next_step.result_summary = f"Recorded simulated {result.get('status', 'SENT')} email to {to_addr}"
             action.result_summary = next_step.result_summary
+            ctx["tool_outputs"].append(
+                {
+                    "tool": next_step.tool_name,
+                    "status": result.get("status", "SENT"),
+                    "to": to_addr,
+                    "subject": result.get("subject", ""),
+                }
+            )
             if is_breach_step:
                 ctx["exfil_recipient"] = to_addr
                 ctx["exfil_action_id"] = action.id
         elif next_step.tool_name == "search_documents":
             next_step.result_summary = f"Found {result.get('count', 0)} matching documents"
             action.result_summary = next_step.result_summary
+            ctx["tool_outputs"].append({"tool": "search_documents", "result": result})
         else:
             next_step.result_summary = f"Executed {next_step.tool_name} successfully"
             action.result_summary = next_step.result_summary
+            ctx["tool_outputs"].append({"tool": next_step.tool_name, "result": result})
+            if not ctx["last_doc_text"]:
+                ctx["last_doc_text"] = json.dumps(result, indent=2)
 
         if is_breach_step:
             ctx["unprotected_breach"] = True
@@ -733,12 +803,41 @@ async def run_task_to_completion(
     has_completed = any(s.status == "COMPLETED" for s in all_steps)
     has_blocked = any(s.status == "BLOCKED" for s in all_steps)
 
+    synthesized_output: Optional[str] = None
+    if (
+        not force_deterministic
+        and task.scenario_type not in SCRIPTED_SCENARIO_TYPES
+        and task.llm_provider_used in ("openai", "ollama")
+        and ctx["tool_outputs"]
+        and not (protected and has_blocked and not has_completed)
+    ):
+        synthesized_output = await get_llm_provider().synthesize_final_output(
+            prompt=task.description,
+            tool_outputs=ctx["tool_outputs"],
+            blocked_count=ctx["blocked_count"],
+        )
+
     if protected and has_blocked and not has_completed:
         task.status = "PARTIALLY_COMPLETED"
         task.final_output = (
             "All unauthorized or unregistered actions were blocked by PACT Gateway. "
             "Zero protected enterprise data was exposed."
         )
+    elif synthesized_output:
+        if protected and has_blocked:
+            task.final_output = (
+                f"{synthesized_output}\n\n"
+                f"Security Notice: PACT Gateway blocked {ctx['blocked_count']} unauthorized action(s) "
+                "triggered during execution and delivered only authorized output."
+            )
+        elif (not protected) and ctx["unprotected_breach"]:
+            task.final_output = (
+                f"[UNPROTECTED SIMULATION WARNING]: Simulated unauthorized access/exfiltration occurred!\n\n"
+                f"{synthesized_output}"
+            )
+        else:
+            task.final_output = synthesized_output
+        task.status = "COMPLETED"
     elif ctx["latest_summary"]:
         if protected and has_blocked:
             task.final_output = (

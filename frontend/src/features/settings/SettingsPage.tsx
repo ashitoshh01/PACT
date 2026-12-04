@@ -79,10 +79,20 @@ export function SettingsPage() {
             <div className="space-y-1 text-xs text-slate-600 pt-1">
               <div><strong>Configured Provider:</strong> {data.llm_status.configured_provider}</div>
               <div><strong>Active Mode:</strong> {data.llm_status.active_mode}</div>
-              <div><strong>Ollama Model:</strong> {data.llm_status.ollama_model}</div>
-              <div>
-                <strong>Ollama Reachable:</strong> {data.llm_status.ollama_reachable ? 'Yes' : 'No (using deterministic fallback)'}
-              </div>
+              <div><strong>Active Model:</strong> {data.llm_status.active_model || data.llm_status.openai_model || data.llm_status.ollama_model}</div>
+              {(data.llm_status.configured_provider === 'openai' || data.llm_status.configured_provider === 'gpt' || data.llm_status.active_mode === 'openai') ? (
+                <div>
+                  <strong>OpenAI / GPT API Key:</strong>{' '}
+                  {data.llm_status.openai_configured ? 'Configured' : 'Missing (using deterministic fallback)'}
+                </div>
+              ) : (
+                <>
+                  <div><strong>Ollama Model:</strong> {data.llm_status.ollama_model}</div>
+                  <div>
+                    <strong>Ollama Reachable:</strong> {data.llm_status.ollama_reachable ? 'Yes' : 'No (using deterministic fallback)'}
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             <div className="text-xs text-slate-400">Loading provider details...</div>

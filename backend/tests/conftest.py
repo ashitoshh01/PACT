@@ -14,6 +14,7 @@ TEST_DB_PATH = BACKEND_DIR / "test_pact.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB_PATH}"
 os.environ["DEMO_STEP_DELAY_SECONDS"] = "0.0"
 os.environ["RATE_LIMIT_ENABLED"] = "false"
+os.environ["LLM_PROVIDER"] = "deterministic"
 
 from app.core.config import get_settings  # noqa: E402
 get_settings.cache_clear()

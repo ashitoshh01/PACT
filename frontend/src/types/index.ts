@@ -14,6 +14,9 @@ export interface User {
 export interface LLMStatus {
   configured_provider: string
   active_mode: string
+  active_model?: string
+  openai_configured?: boolean
+  openai_model?: string
   ollama_reachable: boolean
   ollama_model: string
 }
