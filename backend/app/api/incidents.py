@@ -6,17 +6,20 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
-from app.agent.llm_provider import check_llm_status
+from app.agent.llm_provider import FallbackLLMRouter, check_llm_status
 from app.api.serializers import serialize_incident
 from app.core.database import get_db
 from app.core.security import get_current_user
-from app.models.enterprise import Document, Employee, Project, SimulatedEmail
+from app.models.automation import Automation
+from app.models.oauth import OAuthConnection
+from app.models.rebac import AccessShareRequest
 from app.models.security import AuditLog, Event, Incident, SecurityDecision
 from app.models.task import AgentAction, Task
 from app.models.user import User
 from app.schemas.security import AuditLogResponse
-from app.schemas.tasks import IncidentResponse, SecurityDecisionResponse, SimulatedEmailResponse
-from app.seed.seed_data import reset_and_seed
+from app.schemas.tasks import IncidentResponse, SecurityDecisionResponse
+from app.security.rebac import list_accessible_resources
+
 
 router = APIRouter(tags=["security-audit"])
 
@@ -29,10 +32,7 @@ def list_security_decisions(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(SecurityDecision).filter(
-        SecurityDecision.user_id == current_user.id,
-        SecurityDecision.environment == current_user.environment,
-    )
+    query = db.query(SecurityDecision).filter(SecurityDecision.user_id == current_user.id)
     if task_id:
         query = query.filter(SecurityDecision.task_id == task_id)
     if decision:
@@ -51,6 +51,10 @@ def list_security_decisions(
             reason_codes=d.reason_codes or [],
             explanation=d.explanation,
             policy_ids=d.policy_ids or [],
+            policy_version=d.policy_version or "v2.0",
+            arguments_hash=d.arguments_hash,
+            approval_expires_at=d.approval_expires_at,
+            decision_receipt_json=d.decision_receipt_json or {},
             approved_by=d.approved_by,
             approved_at=d.approved_at,
             created_at=d.created_at,
@@ -66,10 +70,7 @@ def list_incidents(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Incident).filter(
-        Incident.user_id == current_user.id,
-        Incident.environment == current_user.environment,
-    )
+    query = db.query(Incident).filter(Incident.user_id == current_user.id)
     if status_filter:
         query = query.filter(Incident.status == status_filter)
     if severity:
@@ -85,11 +86,7 @@ def get_incident_detail(
     db: Session = Depends(get_db),
 ):
     incident = db.get(Incident, incident_id)
-    if (
-        incident is None
-        or incident.user_id != current_user.id
-        or incident.environment != current_user.environment
-    ):
+    if incident is None or incident.user_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident not found")
 
     actions = db.query(AgentAction).filter(AgentAction.task_id == incident.task_id).all()
@@ -124,6 +121,7 @@ def get_incident_detail(
                 "reason_codes": d.reason_codes,
                 "explanation": d.explanation,
                 "policy_ids": d.policy_ids,
+                "decision_receipt_json": d.decision_receipt_json or {},
             }
             for d in decisions
         },
@@ -142,38 +140,6 @@ def get_incident_detail(
     }
 
 
-@router.get("/security/outbox", response_model=list[SimulatedEmailResponse])
-def list_simulated_outbox(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    rows = (
-        db.query(SimulatedEmail)
-        .filter(
-            SimulatedEmail.user_id == current_user.id,
-            SimulatedEmail.environment == current_user.environment,
-        )
-        .order_by(SimulatedEmail.created_at.desc())
-        .limit(100)
-        .all()
-    )
-    return [
-        SimulatedEmailResponse(
-            id=m.id,
-            task_id=m.task_id,
-            environment=m.environment,
-            sender=m.sender,
-            recipient=m.recipient,
-            subject=m.subject,
-            body=m.body,
-            status=m.status,
-            sensitivity=m.sensitivity,
-            created_at=m.created_at,
-        )
-        for m in rows
-    ]
-
-
 @router.get("/audit", response_model=list[AuditLogResponse])
 def list_audit_logs(
     decision: Optional[str] = Query(default=None),
@@ -183,10 +149,7 @@ def list_audit_logs(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(AuditLog).filter(
-        AuditLog.user_id == current_user.id,
-        AuditLog.environment == current_user.environment,
-    )
+    query = db.query(AuditLog).filter(AuditLog.user_id == current_user.id)
     if decision:
         query = query.filter(AuditLog.decision == decision)
     if event_type:
@@ -204,7 +167,7 @@ def list_audit_logs(
     return [
         AuditLogResponse(
             id=r.id,
-            environment=r.environment,
+            environment="protected",
             task_id=r.task_id,
             action_id=r.action_id,
             decision_id=r.decision_id,
@@ -231,7 +194,7 @@ def export_audit_logs(
 ):
     rows = (
         db.query(AuditLog)
-        .filter(AuditLog.user_id == current_user.id, AuditLog.environment == current_user.environment)
+        .filter(AuditLog.user_id == current_user.id)
         .order_by(AuditLog.created_at.desc())
         .all()
     )
@@ -239,7 +202,6 @@ def export_audit_logs(
         {
             "id": r.id,
             "timestamp": r.created_at.isoformat(),
-            "environment": r.environment,
             "task_id": r.task_id,
             "event_type": r.event_type,
             "actor": r.actor,
@@ -255,7 +217,7 @@ def export_audit_logs(
     if format == "csv":
         buf = io.StringIO()
         fieldnames = list(records[0].keys()) if records else [
-            "id", "timestamp", "environment", "task_id", "event_type", "actor",
+            "id", "timestamp", "task_id", "event_type", "actor",
             "resource_type", "resource_id", "decision", "risk_score", "reason_codes", "summary",
         ]
         writer = csv.DictWriter(buf, fieldnames=fieldnames)
@@ -278,56 +240,40 @@ async def workspace_data_overview(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Return fictional enterprise catalog metadata (never exposes restricted/salary raw content)."""
-    docs = db.query(Document).order_by(Document.id).all()
-    employees = db.query(Employee).order_by(Employee.id).all()
-    projects = db.query(Project).order_by(Project.id).all()
+    """Return real user workspace state (LLM status, Google OAuth status, ReBAC resources, automations)."""
     llm_status = await check_llm_status()
+    oauth = (
+        db.query(OAuthConnection)
+        .filter(OAuthConnection.user_id == current_user.id, OAuthConnection.provider == "google")
+        .first()
+    )
+    accessible = list_accessible_resources(db, current_user)
+    pending_incoming = (
+        db.query(AccessShareRequest)
+        .filter(
+            AccessShareRequest.target_email == current_user.email.strip().lower(),
+            AccessShareRequest.status == "PENDING",
+        )
+        .count()
+    )
+    active_automations = (
+        db.query(Automation)
+        .filter(Automation.owner_user_id == current_user.id, Automation.enabled.is_(True))
+        .count()
+    )
     contained_tasks = (
         db.query(Task)
-        .filter(
-            Task.user_id == current_user.id,
-            Task.environment == current_user.environment,
-            Task.is_contained.is_(True),
-        )
+        .filter(Task.user_id == current_user.id, Task.is_contained.is_(True))
         .order_by(Task.created_at.desc())
         .all()
     )
     return {
         "llm_status": llm_status,
-        "documents": [
-            {
-                "id": d.id,
-                "title": d.title,
-                "owner_department": d.owner_department,
-                "sensitivity": d.sensitivity,
-                "allowed_roles": d.allowed_roles,
-                "contains_untrusted_content": d.contains_untrusted_content,
-            }
-            for d in docs
-        ],
-        "employees": [
-            {
-                "id": e.id,
-                "name": e.name,
-                "email": e.email,
-                "department": e.department,
-                "title": e.title,
-                "clearance_level": e.clearance_level,
-            }
-            for e in employees
-        ],
-        "projects": [
-            {
-                "id": p.id,
-                "code": p.code,
-                "name": p.name,
-                "owner_department": p.owner_department,
-                "status": p.status,
-                "risk_level": p.risk_level,
-            }
-            for p in projects
-        ],
+        "google_connected": bool(oauth and oauth.status == "CONNECTED"),
+        "google_email": oauth.provider_email if oauth and oauth.status == "CONNECTED" else None,
+        "accessible_resources": accessible,
+        "pending_incoming_shares": pending_incoming,
+        "active_automations_count": active_automations,
         "contained_tasks": [
             {
                 "id": t.id,
@@ -341,11 +287,14 @@ async def workspace_data_overview(
     }
 
 
-@router.post("/workspace/reset-demo")
-def reset_demo_workspace(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Reset transactional demo workspace back to clean seeded state."""
-    reset_and_seed(db, include_demo_history=True)
-    return {"status": "reset_complete"}
+@router.post("/llm/test")
+async def test_llm_router(current_user: User = Depends(get_current_user)):
+    """Check live LLM status and run a lightweight router availability check."""
+    _ = current_user
+    status_info = await check_llm_status()
+    router_inst = FallbackLLMRouter()
+    providers = [p.provider_name for p in router_inst._ordered_providers()]
+    return {
+        "status": status_info,
+        "failover_chain": providers + ["deterministic_intent"],
+    }

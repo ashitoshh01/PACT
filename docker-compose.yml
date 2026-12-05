@@ -29,18 +29,28 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pact}:${POSTGRES_PASSWORD:-pact_dev_password}@db:5432/${POSTGRES_DB:-pact}
       SECRET_KEY: ${SECRET_KEY:-local-pact-development-secret-key-at-least-32-chars}
+      OAUTH_ENCRYPTION_KEY: ${OAUTH_ENCRYPTION_KEY:-}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_LOGIN_REDIRECT_URI: ${GOOGLE_LOGIN_REDIRECT_URI:-http://localhost:8000/api/v1/auth/google/callback}
+      GOOGLE_CONNECT_REDIRECT_URI: ${GOOGLE_CONNECT_REDIRECT_URI:-http://localhost:8000/api/v1/connectors/google/callback}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-720}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
-      LLM_PROVIDER: ${LLM_PROVIDER:-deterministic}
+      PRIMARY_LLM_PROVIDER: ${PRIMARY_LLM_PROVIDER:-ollama}
+      FALLBACK_LLM_PROVIDER: ${FALLBACK_LLM_PROVIDER:-gemini}
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       GPT_API_KEY: ${GPT_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
       OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-30}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
-      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-15}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
+      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-25}
       DEMO_STEP_DELAY_SECONDS: ${DEMO_STEP_DELAY_SECONDS:-0.45}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
     extra_hosts:

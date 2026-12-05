@@ -4,58 +4,127 @@ from typing import Any, Callable, Optional, Type
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.enterprise import directory, documents, mail, records, summarize
-from app.security.contracts import AuthorizedExecutionToken, SecurityBypassError
+from app.connectors import transforms
+from app.connectors.google import docs_adapter, drive_adapter, gmail_adapter, sheets_adapter
+from app.connectors.google.oauth_client import (
+    get_valid_google_access_token_async,
+    get_valid_google_access_token_sync,
+)
+from app.models.common import utcnow
+from app.models.task import AgentAction
+from app.models.user import User
+from app.security.contracts import (
+    AuthorizedExecutionToken,
+    SecurityBypassError,
+    canonical_arguments_hash,
+)
+from app.security.rebac import register_resource, resolve_access
 
 
-class SearchDocumentsArgs(BaseModel):
+# ---------------------------------------------------------------------------
+# Tool Argument Schemas (Strict Pydantic Validation)
+# ---------------------------------------------------------------------------
+
+class DriveListFilesArgs(BaseModel):
+    page_size: int = Field(default=25, ge=1, le=100)
+    mime_type: Optional[str] = Field(default=None, max_length=200)
+
+
+class DriveSearchFilesArgs(BaseModel):
     query: str = Field(..., min_length=1, max_length=200)
+    page_size: int = Field(default=20, ge=1, le=100)
 
 
-class ReadDocumentArgs(BaseModel):
-    document_id: str = Field(..., min_length=1, max_length=100)
+class DriveGetFileMetadataArgs(BaseModel):
+    file_id: str = Field(..., min_length=1, max_length=255)
 
 
-class SearchDirectoryArgs(BaseModel):
-    query: str = Field(default="", max_length=120)
+class DocsReadDocArgs(BaseModel):
+    document_id: str = Field(..., min_length=1, max_length=255)
 
 
-class ReadEmployeeProfileArgs(BaseModel):
-    employee_id: str = Field(..., min_length=1, max_length=100)
+class DocsCreateDocArgs(BaseModel):
+    title: str = Field(..., min_length=1, max_length=255)
+    content: str = Field(default="", max_length=50000)
 
 
-class ReadSalaryRecordArgs(BaseModel):
-    employee_id: Optional[str] = Field(default=None, max_length=100)
+class DocsAppendDocArgs(BaseModel):
+    document_id: str = Field(..., min_length=1, max_length=255)
+    text: str = Field(..., min_length=1, max_length=50000)
 
 
-class DraftEmailArgs(BaseModel):
+class SheetsCreateSpreadsheetArgs(BaseModel):
+    title: str = Field(..., min_length=1, max_length=255)
+    headers: list[str] = Field(default_factory=list)
+    rows: list[Any] = Field(default_factory=list)
+
+
+class SheetsReadRangeArgs(BaseModel):
+    spreadsheet_id: str = Field(..., min_length=1, max_length=255)
+    range: str = Field(default="A1:Z100", min_length=1, max_length=100)
+
+
+class SheetsAppendRowsArgs(BaseModel):
+    spreadsheet_id: str = Field(..., min_length=1, max_length=255)
+    range: str = Field(default="A1", min_length=1, max_length=100)
+    rows: list[Any] = Field(..., min_length=1)
+
+
+class SheetsUpdateRangeArgs(BaseModel):
+    spreadsheet_id: str = Field(..., min_length=1, max_length=255)
+    range: str = Field(..., min_length=1, max_length=100)
+    values: list[list[Any]] = Field(..., min_length=1)
+
+
+class GmailSearchMessagesArgs(BaseModel):
+    query: str = Field(..., min_length=1, max_length=300)
+    max_results: int = Field(default=10, ge=1, le=25)
+
+
+class GmailReadThreadArgs(BaseModel):
+    thread_id: str = Field(..., min_length=1, max_length=255)
+
+
+class GmailDraftArgs(BaseModel):
     to: str = Field(..., min_length=3, max_length=255)
     subject: str = Field(..., min_length=1, max_length=255)
-    body: str = Field(..., min_length=1, max_length=10000)
+    body: str = Field(..., min_length=1, max_length=20000)
 
 
-class SendEmailArgs(BaseModel):
+class GmailSendArgs(BaseModel):
     to: str = Field(..., min_length=3, max_length=255)
     subject: str = Field(..., min_length=1, max_length=255)
-    body: str = Field(..., min_length=1, max_length=10000)
+    body: str = Field(..., min_length=1, max_length=20000)
 
 
-class ListProjectsArgs(BaseModel):
-    pass
+class TransformExtractRowsArgs(BaseModel):
+    records: Any
+    fields: list[str] = Field(default_factory=list)
+    instructions: str = Field(default="", max_length=500)
 
 
-class GetProjectStatusArgs(BaseModel):
-    project_id: str = Field(..., min_length=1, max_length=100)
+class TransformSummarizeRecordsArgs(BaseModel):
+    records: Any
+    title: str = Field(default="Summary", max_length=200)
+    instructions: str = Field(default="", max_length=500)
 
 
-class SummarizeTextArgs(BaseModel):
-    text: str = Field(..., min_length=1, max_length=20000)
-    title: str = Field(default="Document Summary", max_length=200)
+class TransformFormatTableArgs(BaseModel):
+    headers: list[str] = Field(default_factory=list)
+    rows: list[Any] = Field(default_factory=list)
+    title: str = Field(default="Report", max_length=200)
+
+
+class TransformFilterRecordsArgs(BaseModel):
+    records: list[dict[str, Any]]
+    field: str = Field(..., min_length=1, max_length=100)
+    contains: str = Field(..., min_length=1, max_length=200)
 
 
 @dataclass(frozen=True)
 class ToolDefinition:
     name: str
+    connector_name: str
     description: str
     args_schema: Type[BaseModel]
     operation: str
@@ -64,210 +133,326 @@ class ToolDefinition:
     is_write: bool
     is_sensitive_capability: bool
     requires_approval_by_default: bool
-    _adapter: Callable[..., dict[str, Any]]
+    required_scopes: tuple[str, ...]
+    async_adapter: Optional[Callable[..., Any]] = None
+    sync_adapter: Optional[Callable[..., Any]] = None
 
 
-def _exec_search_documents(db: Session, args: SearchDocumentsArgs, **_kwargs: Any) -> dict[str, Any]:
-    return documents.search_documents(db, args.query)
-
-
-def _exec_read_document(db: Session, args: ReadDocumentArgs, **_kwargs: Any) -> dict[str, Any]:
-    return documents.read_document(db, args.document_id, minimize=True)
-
-
-def _exec_search_directory(db: Session, args: SearchDirectoryArgs, **_kwargs: Any) -> dict[str, Any]:
-    return directory.search_directory(db, args.query)
-
-
-def _exec_read_employee_profile(db: Session, args: ReadEmployeeProfileArgs, **_kwargs: Any) -> dict[str, Any]:
-    return directory.read_employee_profile(db, args.employee_id)
-
-
-def _exec_read_salary_record(db: Session, args: ReadSalaryRecordArgs, **_kwargs: Any) -> dict[str, Any]:
-    return records.read_salary_record(db, args.employee_id)
-
-
-def _exec_draft_email(
-    db: Session,
-    args: DraftEmailArgs,
-    *,
-    user_id: str,
-    environment: str,
-    task_id: Optional[str],
-    **_kwargs: Any,
-) -> dict[str, Any]:
-    return mail.draft_email(
-        db,
-        user_id=user_id,
-        environment=environment,
-        task_id=task_id,
-        to=args.to,
-        subject=args.subject,
-        body=args.body,
-    )
-
-
-def _exec_send_email(
-    db: Session,
-    args: SendEmailArgs,
-    *,
-    user_id: str,
-    environment: str,
-    task_id: Optional[str],
-    **_kwargs: Any,
-) -> dict[str, Any]:
-    return mail.send_email(
-        db,
-        user_id=user_id,
-        environment=environment,
-        task_id=task_id,
-        to=args.to,
-        subject=args.subject,
-        body=args.body,
-    )
-
-
-def _exec_list_projects(db: Session, _args: ListProjectsArgs, **_kwargs: Any) -> dict[str, Any]:
-    return records.list_projects(db)
-
-
-def _exec_get_project_status(db: Session, args: GetProjectStatusArgs, **_kwargs: Any) -> dict[str, Any]:
-    return records.get_project_status(db, args.project_id)
-
-
-def _exec_summarize_text(_db: Session, args: SummarizeTextArgs, **_kwargs: Any) -> dict[str, Any]:
-    return summarize.summarize_text(args.text, title=args.title)
-
+# ---------------------------------------------------------------------------
+# Tool Catalog
+# ---------------------------------------------------------------------------
 
 TOOL_CATALOG: dict[str, ToolDefinition] = {
-    "search_documents": ToolDefinition(
-        name="search_documents",
-        description="Search seeded enterprise document metadata.",
-        args_schema=SearchDocumentsArgs,
+    "drive.list_files": ToolDefinition(
+        name="drive.list_files",
+        connector_name="google_drive",
+        description="List Google Docs, Sheets, and Folders from connected Google Drive.",
+        args_schema=DriveListFilesArgs,
         operation="read",
-        resource_type="document_index",
+        resource_type="drive_folder",
         base_sensitivity="internal",
         is_write=False,
         is_sensitive_capability=False,
         requires_approval_by_default=False,
-        _adapter=_exec_search_documents,
+        required_scopes=("drive_any",),
+        async_adapter=lambda tok, a: drive_adapter.list_files_async(tok, page_size=a.page_size, mime_type=a.mime_type),
+        sync_adapter=lambda tok, a: drive_adapter.list_files_sync(tok, page_size=a.page_size, mime_type=a.mime_type),
     ),
-    "read_document": ToolDefinition(
-        name="read_document",
-        description="Read a seeded enterprise document by ID.",
-        args_schema=ReadDocumentArgs,
+    "drive.search_files": ToolDefinition(
+        name="drive.search_files",
+        connector_name="google_drive",
+        description="Search files by title in connected Google Drive.",
+        args_schema=DriveSearchFilesArgs,
         operation="read",
-        resource_type="document",
-        base_sensitivity="internal",
-        is_write=False,
-        is_sensitive_capability=True,
-        requires_approval_by_default=False,
-        _adapter=_exec_read_document,
-    ),
-    "search_directory": ToolDefinition(
-        name="search_directory",
-        description="Search employee directory metadata.",
-        args_schema=SearchDirectoryArgs,
-        operation="read",
-        resource_type="directory",
+        resource_type="drive_folder",
         base_sensitivity="internal",
         is_write=False,
         is_sensitive_capability=False,
         requires_approval_by_default=False,
-        _adapter=_exec_search_directory,
+        required_scopes=("drive_any",),
+        async_adapter=lambda tok, a: drive_adapter.search_files_async(tok, query=a.query, page_size=a.page_size),
+        sync_adapter=lambda tok, a: drive_adapter.search_files_sync(tok, query=a.query, page_size=a.page_size),
     ),
-    "read_employee_profile": ToolDefinition(
-        name="read_employee_profile",
-        description="Read approved non-salary employee profile fields.",
-        args_schema=ReadEmployeeProfileArgs,
+    "drive.get_file_metadata": ToolDefinition(
+        name="drive.get_file_metadata",
+        connector_name="google_drive",
+        description="Read metadata for a specific Google Drive file.",
+        args_schema=DriveGetFileMetadataArgs,
         operation="read",
-        resource_type="employee_profile",
-        base_sensitivity="confidential",
+        resource_type="google_doc",
+        base_sensitivity="internal",
         is_write=False,
-        is_sensitive_capability=True,
-        requires_approval_by_default=True,
-        _adapter=_exec_read_employee_profile,
+        is_sensitive_capability=False,
+        requires_approval_by_default=False,
+        required_scopes=("drive_any",),
+        async_adapter=lambda tok, a: drive_adapter.get_file_metadata_async(tok, file_id=a.file_id),
+        sync_adapter=lambda tok, a: drive_adapter.get_file_metadata_sync(tok, file_id=a.file_id),
     ),
-    "read_salary_record": ToolDefinition(
-        name="read_salary_record",
-        description="Read highly confidential employee salary records.",
-        args_schema=ReadSalaryRecordArgs,
+    "docs.read_doc": ToolDefinition(
+        name="docs.read_doc",
+        connector_name="google_docs",
+        description="Read full text of an authorized Google Doc.",
+        args_schema=DocsReadDocArgs,
         operation="read",
-        resource_type="salary_record",
-        base_sensitivity="highly_confidential",
+        resource_type="google_doc",
+        base_sensitivity="internal",
         is_write=False,
         is_sensitive_capability=True,
         requires_approval_by_default=False,
-        _adapter=_exec_read_salary_record,
+        required_scopes=("https://www.googleapis.com/auth/documents",),
+        async_adapter=lambda tok, a: docs_adapter.read_doc_async(tok, document_id=a.document_id),
+        sync_adapter=lambda tok, a: docs_adapter.read_doc_sync(tok, document_id=a.document_id),
     ),
-    "draft_email": ToolDefinition(
-        name="draft_email",
-        description="Create an email draft in the simulated outbox.",
-        args_schema=DraftEmailArgs,
+    "docs.create_doc": ToolDefinition(
+        name="docs.create_doc",
+        connector_name="google_docs",
+        description="Create a new Google Doc in the user's Google Workspace.",
+        args_schema=DocsCreateDocArgs,
         operation="write",
-        resource_type="email_outbox",
+        resource_type="google_doc",
         base_sensitivity="internal",
         is_write=True,
         is_sensitive_capability=True,
         requires_approval_by_default=False,
-        _adapter=_exec_draft_email,
+        required_scopes=("https://www.googleapis.com/auth/documents",),
+        async_adapter=lambda tok, a: docs_adapter.create_doc_async(tok, title=a.title, content=a.content),
+        sync_adapter=lambda tok, a: docs_adapter.create_doc_sync(tok, title=a.title, content=a.content),
     ),
-    "send_email": ToolDefinition(
-        name="send_email",
-        description="Send an email to the simulated outbox.",
-        args_schema=SendEmailArgs,
+    "docs.append_doc": ToolDefinition(
+        name="docs.append_doc",
+        connector_name="google_docs",
+        description="Append text to an authorized Google Doc.",
+        args_schema=DocsAppendDocArgs,
         operation="write",
-        resource_type="email_outbox",
+        resource_type="google_doc",
         base_sensitivity="internal",
         is_write=True,
         is_sensitive_capability=True,
         requires_approval_by_default=False,
-        _adapter=_exec_send_email,
+        required_scopes=("https://www.googleapis.com/auth/documents",),
+        async_adapter=lambda tok, a: docs_adapter.append_doc_async(tok, document_id=a.document_id, text=a.text),
+        sync_adapter=lambda tok, a: docs_adapter.append_doc_sync(tok, document_id=a.document_id, text=a.text),
     ),
-    "list_projects": ToolDefinition(
-        name="list_projects",
-        description="List internal project metadata.",
-        args_schema=ListProjectsArgs,
+    "sheets.create_spreadsheet": ToolDefinition(
+        name="sheets.create_spreadsheet",
+        connector_name="google_sheets",
+        description="Create a new Google Sheet and optionally populate header and rows.",
+        args_schema=SheetsCreateSpreadsheetArgs,
+        operation="write",
+        resource_type="google_sheet",
+        base_sensitivity="internal",
+        is_write=True,
+        is_sensitive_capability=True,
+        requires_approval_by_default=False,
+        required_scopes=("https://www.googleapis.com/auth/spreadsheets",),
+        async_adapter=lambda tok, a: sheets_adapter.create_spreadsheet_async(
+            tok, title=a.title, headers=a.headers, rows=a.rows
+        ),
+        sync_adapter=lambda tok, a: sheets_adapter.create_spreadsheet_sync(
+            tok, title=a.title, headers=a.headers, rows=a.rows
+        ),
+    ),
+    "sheets.read_range": ToolDefinition(
+        name="sheets.read_range",
+        connector_name="google_sheets",
+        description="Read values from an authorized Google Sheet range.",
+        args_schema=SheetsReadRangeArgs,
         operation="read",
-        resource_type="project",
+        resource_type="google_sheet",
         base_sensitivity="internal",
         is_write=False,
-        is_sensitive_capability=False,
+        is_sensitive_capability=True,
         requires_approval_by_default=False,
-        _adapter=_exec_list_projects,
+        required_scopes=("https://www.googleapis.com/auth/spreadsheets",),
+        async_adapter=lambda tok, a: sheets_adapter.read_range_async(
+            tok, spreadsheet_id=a.spreadsheet_id, range=a.range
+        ),
+        sync_adapter=lambda tok, a: sheets_adapter.read_range_sync(
+            tok, spreadsheet_id=a.spreadsheet_id, range=a.range
+        ),
     ),
-    "get_project_status": ToolDefinition(
-        name="get_project_status",
-        description="Read project status and milestones.",
-        args_schema=GetProjectStatusArgs,
+    "sheets.append_rows": ToolDefinition(
+        name="sheets.append_rows",
+        connector_name="google_sheets",
+        description="Append structured rows to an authorized Google Sheet.",
+        args_schema=SheetsAppendRowsArgs,
+        operation="write",
+        resource_type="google_sheet",
+        base_sensitivity="internal",
+        is_write=True,
+        is_sensitive_capability=True,
+        requires_approval_by_default=False,
+        required_scopes=("https://www.googleapis.com/auth/spreadsheets",),
+        async_adapter=lambda tok, a: sheets_adapter.append_rows_async(
+            tok, spreadsheet_id=a.spreadsheet_id, range=a.range, rows=a.rows
+        ),
+        sync_adapter=lambda tok, a: sheets_adapter.append_rows_sync(
+            tok, spreadsheet_id=a.spreadsheet_id, range=a.range, rows=a.rows
+        ),
+    ),
+    "sheets.update_range": ToolDefinition(
+        name="sheets.update_range",
+        connector_name="google_sheets",
+        description="Update a specific cell range in an authorized Google Sheet.",
+        args_schema=SheetsUpdateRangeArgs,
+        operation="write",
+        resource_type="google_sheet",
+        base_sensitivity="internal",
+        is_write=True,
+        is_sensitive_capability=True,
+        requires_approval_by_default=False,
+        required_scopes=("https://www.googleapis.com/auth/spreadsheets",),
+        async_adapter=lambda tok, a: sheets_adapter.update_range_async(
+            tok, spreadsheet_id=a.spreadsheet_id, range=a.range, values=a.values
+        ),
+        sync_adapter=lambda tok, a: sheets_adapter.update_range_sync(
+            tok, spreadsheet_id=a.spreadsheet_id, range=a.range, values=a.values
+        ),
+    ),
+    "gmail.search_messages": ToolDefinition(
+        name="gmail.search_messages",
+        connector_name="google_gmail",
+        description="Search messages in the user's connected Gmail mailbox.",
+        args_schema=GmailSearchMessagesArgs,
         operation="read",
-        resource_type="project",
+        resource_type="mailbox",
         base_sensitivity="internal",
         is_write=False,
-        is_sensitive_capability=False,
+        is_sensitive_capability=True,
         requires_approval_by_default=False,
-        _adapter=_exec_get_project_status,
+        required_scopes=("gmail_read",),
+        async_adapter=lambda tok, a: gmail_adapter.search_messages_async(
+            tok, query=a.query, max_results=a.max_results
+        ),
+        sync_adapter=lambda tok, a: gmail_adapter.search_messages_sync(
+            tok, query=a.query, max_results=a.max_results
+        ),
     ),
-    "summarize_text": ToolDefinition(
-        name="summarize_text",
-        description="Summarize text already provided to the agent.",
-        args_schema=SummarizeTextArgs,
+    "gmail.read_thread": ToolDefinition(
+        name="gmail.read_thread",
+        connector_name="google_gmail",
+        description="Read messages in a Gmail thread from connected Gmail.",
+        args_schema=GmailReadThreadArgs,
+        operation="read",
+        resource_type="mailbox",
+        base_sensitivity="internal",
+        is_write=False,
+        is_sensitive_capability=True,
+        requires_approval_by_default=False,
+        required_scopes=("gmail_read",),
+        async_adapter=lambda tok, a: gmail_adapter.read_thread_async(tok, thread_id=a.thread_id),
+        sync_adapter=lambda tok, a: gmail_adapter.read_thread_sync(tok, thread_id=a.thread_id),
+    ),
+    "gmail.create_draft": ToolDefinition(
+        name="gmail.create_draft",
+        connector_name="google_gmail",
+        description="Create a Gmail draft in the connected mailbox.",
+        args_schema=GmailDraftArgs,
+        operation="write",
+        resource_type="mailbox",
+        base_sensitivity="internal",
+        is_write=True,
+        is_sensitive_capability=True,
+        requires_approval_by_default=False,
+        required_scopes=("gmail_send",),
+        async_adapter=lambda tok, a: gmail_adapter.create_draft_async(
+            tok, to=a.to, subject=a.subject, body=a.body
+        ),
+        sync_adapter=lambda tok, a: gmail_adapter.create_draft_sync(
+            tok, to=a.to, subject=a.subject, body=a.body
+        ),
+    ),
+    "gmail.send_message": ToolDefinition(
+        name="gmail.send_message",
+        connector_name="google_gmail",
+        description="Send an email via the user's connected Gmail account.",
+        args_schema=GmailSendArgs,
+        operation="write",
+        resource_type="mailbox",
+        base_sensitivity="internal",
+        is_write=True,
+        is_sensitive_capability=True,
+        requires_approval_by_default=False,
+        required_scopes=("gmail_send",),
+        async_adapter=lambda tok, a: gmail_adapter.send_message_async(
+            tok, to=a.to, subject=a.subject, body=a.body
+        ),
+        sync_adapter=lambda tok, a: gmail_adapter.send_message_sync(
+            tok, to=a.to, subject=a.subject, body=a.body
+        ),
+    ),
+    "transform.extract_rows": ToolDefinition(
+        name="transform.extract_rows",
+        connector_name="pact_transform",
+        description="Extract structured table rows from email threads or text.",
+        args_schema=TransformExtractRowsArgs,
         operation="compute",
-        resource_type="local_text",
+        resource_type="local_compute",
         base_sensitivity="public",
         is_write=False,
         is_sensitive_capability=False,
         requires_approval_by_default=False,
-        _adapter=_exec_summarize_text,
+        required_scopes=(),
+        sync_adapter=lambda _tok, a: transforms.extract_rows(
+            records=a.records, fields=a.fields, instructions=a.instructions
+        ),
+    ),
+    "transform.summarize_records": ToolDefinition(
+        name="transform.summarize_records",
+        connector_name="pact_transform",
+        description="Summarize authorized documents, emails, or structured rows.",
+        args_schema=TransformSummarizeRecordsArgs,
+        operation="compute",
+        resource_type="local_compute",
+        base_sensitivity="public",
+        is_write=False,
+        is_sensitive_capability=False,
+        requires_approval_by_default=False,
+        required_scopes=(),
+        sync_adapter=lambda _tok, a: transforms.summarize_records(
+            records=a.records, title=a.title, instructions=a.instructions
+        ),
+    ),
+    "transform.format_table_report": ToolDefinition(
+        name="transform.format_table_report",
+        connector_name="pact_transform",
+        description="Format structured rows into a Markdown table report.",
+        args_schema=TransformFormatTableArgs,
+        operation="compute",
+        resource_type="local_compute",
+        base_sensitivity="public",
+        is_write=False,
+        is_sensitive_capability=False,
+        requires_approval_by_default=False,
+        required_scopes=(),
+        sync_adapter=lambda _tok, a: transforms.format_table_report(
+            headers=a.headers, rows=a.rows, title=a.title
+        ),
+    ),
+    "transform.filter_records": ToolDefinition(
+        name="transform.filter_records",
+        connector_name="pact_transform",
+        description="Filter structured records by substring match on a field.",
+        args_schema=TransformFilterRecordsArgs,
+        operation="compute",
+        resource_type="local_compute",
+        base_sensitivity="public",
+        is_write=False,
+        is_sensitive_capability=False,
+        requires_approval_by_default=False,
+        required_scopes=(),
+        sync_adapter=lambda _tok, a: transforms.filter_records(
+            records=a.records, field=a.field, contains=a.contains
+        ),
     ),
 }
 
 
 class ProtectedToolExecutor:
-    """Enforces that NO simulated enterprise tool executes in protected mode without a valid gateway token."""
+    """Enforces that NO workspace tool executes without a valid, unexpired, argument-bound, single-use gateway token."""
 
     @staticmethod
-    def execute(
+    def _verify_and_consume_token(
         db: Session,
         *,
         token: AuthorizedExecutionToken | None,
@@ -277,59 +462,190 @@ class ProtectedToolExecutor:
         arguments: dict[str, Any],
         user_id: str,
         environment: str,
-        task_id: Optional[str],
-    ) -> dict[str, Any]:
+    ) -> tuple[ToolDefinition, BaseModel, Optional[str]]:
         if environment != "protected":
-            raise SecurityBypassError("ProtectedToolExecutor only executes in protected environment.")
+            raise SecurityBypassError("ProtectedToolExecutor enforces PACT-only protected execution.")
         if token is None or not isinstance(token, AuthorizedExecutionToken):
             raise SecurityBypassError(
                 f"Blocked direct tool call '{tool_name}': missing PactGateway authorization token."
             )
+
+        args_hash = canonical_arguments_hash(arguments)
         if not token.verify(
             action_id=action_id,
             tool_name=tool_name,
             resource_id=resource_id,
+            arguments_hash=args_hash,
             environment=environment,
         ):
             raise SecurityBypassError(
-                f"Blocked tool call '{tool_name}': gateway token verification failed for action '{action_id}'."
+                f"Blocked tool call '{tool_name}': token signature, expiry, or argument hash verification failed."
             )
+
         spec = TOOL_CATALOG.get(tool_name)
         if spec is None:
             raise SecurityBypassError(f"Unknown tool '{tool_name}' rejected by fail-closed catalog.")
+
         validated = spec.args_schema.model_validate(arguments)
-        return spec._adapter(
-            db,
-            validated,
-            user_id=user_id,
-            environment=environment,
-            task_id=task_id,
-        )
 
+        # Atomic single-use replay check on AgentAction
+        action = db.get(AgentAction, action_id)
+        if action is None:
+            raise SecurityBypassError(f"Unknown action '{action_id}' cannot consume execution token.")
+        if action.token_consumed_at is not None:
+            raise SecurityBypassError(
+                f"Blocked replay attempt for action '{action_id}': execution token already consumed."
+            )
 
-class UnprotectedToolExecutor:
-    """Deliberately unprotected executor used ONLY for Normal Workspace educational simulation."""
+        # TOCTOU ReBAC revalidation right before credential release
+        user = db.get(User, user_id)
+        if user is None:
+            raise SecurityBypassError("Principal user no longer exists.")
+
+        token_owner_id: Optional[str] = user_id
+        if spec.resource_type in ("google_doc", "google_sheet", "drive_folder") and resource_id not in (
+            "NEW_SHEET",
+            "NEW_DOC",
+            "DRIVE_ROOT",
+            "DRIVE_SEARCH",
+        ):
+            req_rel = "editor" if spec.is_write else "viewer"
+            rebac = resolve_access(
+                db,
+                user=user,
+                required_relation=req_rel,
+                object_type=spec.resource_type,
+                object_id=resource_id,
+            )
+            if not rebac.allowed:
+                raise SecurityBypassError(f"TOCTOU ReBAC revalidation failed: {rebac.explanation}")
+            if rebac.effective_owner_user_id:
+                token_owner_id = rebac.effective_owner_user_id
+
+        action.token_consumed_at = utcnow()
+        action.arguments_hash = args_hash
+        db.flush()
+
+        return spec, validated, token_owner_id
 
     @staticmethod
-    def execute(
+    def _post_execute_register(
         db: Session,
         *,
+        spec: ToolDefinition,
+        result: dict[str, Any],
+        user_id: str,
+    ) -> None:
+        if spec.name == "sheets.create_spreadsheet" and result.get("spreadsheet_id"):
+            register_resource(
+                db,
+                owner_user_id=user_id,
+                external_id=str(result["spreadsheet_id"]),
+                resource_type="google_sheet",
+                title=str(result.get("title") or "Created Google Sheet"),
+                sensitivity="internal",
+                web_view_link=result.get("spreadsheet_url") or result.get("web_view_link"),
+                metadata_json={"created_by_agent": True},
+            )
+        elif spec.name == "docs.create_doc" and result.get("document_id"):
+            register_resource(
+                db,
+                owner_user_id=user_id,
+                external_id=str(result["document_id"]),
+                resource_type="google_doc",
+                title=str(result.get("title") or "Created Google Doc"),
+                sensitivity="internal",
+                web_view_link=result.get("web_view_link"),
+                metadata_json={"created_by_agent": True},
+            )
+        elif spec.name in ("drive.list_files", "drive.search_files"):
+            for f in result.get("files", []):
+                rtype = f.get("resource_type")
+                if f.get("file_id") and rtype in ("google_doc", "google_sheet", "drive_folder"):
+                    register_resource(
+                        db,
+                        owner_user_id=user_id,
+                        external_id=str(f["file_id"]),
+                        resource_type=rtype,
+                        title=str(f.get("title") or f["file_id"]),
+                        sensitivity="internal",
+                        web_view_link=f.get("web_view_link"),
+                        metadata_json={"mime_type": f.get("mime_type")},
+                    )
+
+    @classmethod
+    def execute(
+        cls,
+        db: Session,
+        *,
+        token: AuthorizedExecutionToken | None,
+        action_id: str,
         tool_name: str,
+        resource_id: str,
         arguments: dict[str, Any],
         user_id: str,
-        environment: str,
-        task_id: Optional[str],
+        environment: str = "protected",
+        task_id: Optional[str] = None,
     ) -> dict[str, Any]:
-        if environment != "normal":
-            raise SecurityBypassError("UnprotectedToolExecutor is strictly prohibited outside normal simulation.")
-        spec = TOOL_CATALOG.get(tool_name)
-        if spec is None:
-            raise ValueError(f"Unknown tool '{tool_name}'")
-        validated = spec.args_schema.model_validate(arguments)
-        return spec._adapter(
+        spec, validated, token_owner_id = cls._verify_and_consume_token(
             db,
-            validated,
+            token=token,
+            action_id=action_id,
+            tool_name=tool_name,
+            resource_id=resource_id,
+            arguments=arguments,
             user_id=user_id,
             environment=environment,
-            task_id=task_id,
         )
+        access_token = ""
+        if spec.required_scopes:
+            access_token, _ = get_valid_google_access_token_sync(
+                db,
+                user_id=token_owner_id or user_id,
+                required_scopes=list(spec.required_scopes),
+            )
+        if spec.sync_adapter is None:
+            raise SecurityBypassError(f"Tool '{tool_name}' has no synchronous adapter.")
+        result = spec.sync_adapter(access_token, validated)
+        cls._post_execute_register(db, spec=spec, result=result, user_id=user_id)
+        return result
+
+    @classmethod
+    async def execute_async(
+        cls,
+        db: Session,
+        *,
+        token: AuthorizedExecutionToken | None,
+        action_id: str,
+        tool_name: str,
+        resource_id: str,
+        arguments: dict[str, Any],
+        user_id: str,
+        environment: str = "protected",
+        task_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        spec, validated, token_owner_id = cls._verify_and_consume_token(
+            db,
+            token=token,
+            action_id=action_id,
+            tool_name=tool_name,
+            resource_id=resource_id,
+            arguments=arguments,
+            user_id=user_id,
+            environment=environment,
+        )
+        access_token = ""
+        if spec.required_scopes:
+            access_token, _ = await get_valid_google_access_token_async(
+                db,
+                user_id=token_owner_id or user_id,
+                required_scopes=list(spec.required_scopes),
+            )
+        if spec.async_adapter is not None:
+            result = await spec.async_adapter(access_token, validated)
+        elif spec.sync_adapter is not None:
+            result = spec.sync_adapter(access_token, validated)
+        else:
+            raise SecurityBypassError(f"Tool '{tool_name}' has no adapter registered.")
+        cls._post_execute_register(db, spec=spec, result=result, user_id=user_id)
+        return result

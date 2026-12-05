@@ -7,6 +7,7 @@ from app.models.security import AuditLog, Policy
 from app.models.user import User
 from app.schemas.security import PolicyResponse, PolicyUpdateRequest
 
+
 router = APIRouter(prefix="/policies", tags=["policies"])
 
 
@@ -15,6 +16,7 @@ def list_policies(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _ = current_user
     policies = db.query(Policy).order_by(Policy.priority.asc(), Policy.id.asc()).all()
     return [
         PolicyResponse(
@@ -42,10 +44,10 @@ def update_policy(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if current_user.environment != "protected":
+    if current_user.role not in ("manager", "security_admin"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Policies can only be managed from PACT Protected Workspace",
+            detail="Only Managers or Security Admins can modify gateway policy rules.",
         )
     policy = db.get(Policy, policy_id)
     if policy is None:
@@ -59,7 +61,7 @@ def update_policy(
     db.add(
         AuditLog(
             user_id=current_user.id,
-            environment=current_user.environment,
+            environment="protected",
             event_type="POLICY_UPDATED",
             actor=current_user.email,
             resource_type="policy",

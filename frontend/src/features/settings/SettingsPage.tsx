@@ -1,15 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Cpu, Database, FileText, RefreshCw, ShieldCheck, Users } from 'lucide-react'
+import { Cpu, RefreshCw, ShieldCheck } from 'lucide-react'
 import { api } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
+import { Button, Card, RoleBadge } from '@/components/ui/primitives'
 import type { WorkspaceData } from '@/types'
-import { Button, Card, CardHeader, EnvironmentBanner, SensitivityBadge } from '@/components/ui/primitives'
 
 export function SettingsPage() {
   const { user } = useAuth()
   const [data, setData] = useState<WorkspaceData | null>(null)
-  const [resetting, setResetting] = useState(false)
-  const [resetNotice, setResetNotice] = useState<string | null>(null)
+  const [failoverChain, setFailoverChain] = useState<string[]>([])
+  const [testingLlm, setTestingLlm] = useState(false)
 
   const load = useCallback(async () => {
     const res = await api.getWorkspaceData()
@@ -20,38 +20,25 @@ export function SettingsPage() {
     void load()
   }, [load])
 
-  const handleResetDemo = async () => {
-    setResetting(true)
-    setResetNotice(null)
+  const handleTestLlm = async () => {
+    setTestingLlm(true)
     try {
-      await api.resetDemo()
+      const res = await api.testLlmRouter()
+      setFailoverChain(res.failover_chain)
       await load()
-      setResetNotice('Demo database reset and re-seeded cleanly.')
     } finally {
-      setResetting(false)
+      setTestingLlm(false)
     }
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">Settings &amp; Seeded Workspace</h1>
-          <p className="text-sm text-slate-500">
-            Inspect active environment isolation, LLM provider status, and fictional enterprise fixtures.
-          </p>
-        </div>
-        <Button variant="outline" disabled={resetting} onClick={() => void handleResetDemo()}>
-          <RefreshCw className={`h-4 w-4 ${resetting ? 'animate-spin' : ''}`} />
-          {resetting ? 'Resetting Demo...' : 'Reset Demo Data'}
-        </Button>
+    <div className="mx-auto max-w-5xl p-4 sm:p-6 lg:p-8 space-y-6">
+      <div>
+        <h1 className="text-xl font-bold tracking-tight text-slate-900">Settings &amp; LLM Engine</h1>
+        <p className="text-sm text-slate-500">
+          Inspect your principal profile, active PACT 4D Gateway status, and Ollama/Gemini/OpenAI failover chain.
+        </p>
       </div>
-
-      {resetNotice && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
-          {resetNotice}
-        </div>
-      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="p-5 space-y-3">
@@ -59,39 +46,55 @@ export function SettingsPage() {
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <ShieldCheck className="h-4 w-4 text-[#2563EB]" /> Authenticated Principal
             </div>
-            {user && <EnvironmentBanner protectedMode={user.protection_enabled} compact />}
+            {user && <RoleBadge role={user.role} />}
           </div>
           {user && (
-            <div className="space-y-1 text-xs text-slate-600 pt-1">
+            <div className="space-y-1.5 text-xs text-slate-600 pt-1">
               <div><strong>Name:</strong> {user.display_name}</div>
               <div><strong>Email:</strong> {user.email}</div>
-              <div><strong>Role:</strong> {user.role}</div>
-              <div><strong>Environment:</strong> {user.environment_label}</div>
+              <div><strong>Auth Provider:</strong> {user.auth_provider}</div>
+              <div><strong>Security Mode:</strong> {user.environment_label}</div>
+              <div>
+                <strong>Google Workspace:</strong>{' '}
+                {data?.google_connected ? `Connected (${data.google_email})` : 'Not connected'}
+              </div>
             </div>
           )}
         </Card>
 
         <Card className="p-5 space-y-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Cpu className="h-4 w-4 text-[#4F46E5]" /> LLM Provider Configuration
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <Cpu className="h-4 w-4 text-[#4F46E5]" /> Multi-Provider LLM Router
+            </div>
+            <Button size="sm" variant="outline" disabled={testingLlm} onClick={() => void handleTestLlm()}>
+              <RefreshCw className={`h-3.5 w-3.5 ${testingLlm ? 'animate-spin' : ''}`} />
+              Check Live Chain
+            </Button>
           </div>
           {data ? (
-            <div className="space-y-1 text-xs text-slate-600 pt-1">
-              <div><strong>Configured Provider:</strong> {data.llm_status.configured_provider}</div>
-              <div><strong>Active Mode:</strong> {data.llm_status.active_mode}</div>
-              <div><strong>Active Model:</strong> {data.llm_status.active_model || data.llm_status.openai_model || data.llm_status.ollama_model}</div>
-              {(data.llm_status.configured_provider === 'openai' || data.llm_status.configured_provider === 'gpt' || data.llm_status.active_mode === 'openai') ? (
-                <div>
-                  <strong>OpenAI / GPT API Key:</strong>{' '}
-                  {data.llm_status.openai_configured ? 'Configured' : 'Missing (using deterministic fallback)'}
+            <div className="space-y-1.5 text-xs text-slate-600 pt-1">
+              <div><strong>Primary Configured:</strong> {data.llm_status.configured_provider}</div>
+              <div><strong>Fallback Configured:</strong> {data.llm_status.fallback_provider || 'none'}</div>
+              <div>
+                <strong>Active Mode:</strong> {data.llm_status.active_mode} ({data.llm_status.active_model})
+              </div>
+              <div>
+                <strong>Ollama ({data.llm_status.ollama_model}):</strong>{' '}
+                {data.llm_status.ollama_reachable ? 'Reachable' : 'Offline (failover active)'}
+              </div>
+              <div>
+                <strong>Gemini ({data.llm_status.gemini_model}):</strong>{' '}
+                {data.llm_status.gemini_configured ? 'API key configured' : 'Not configured'}
+              </div>
+              <div>
+                <strong>OpenAI ({data.llm_status.openai_model}):</strong>{' '}
+                {data.llm_status.openai_configured ? 'API key configured' : 'Not configured'}
+              </div>
+              {failoverChain.length > 0 && (
+                <div className="pt-1 font-mono text-[11px] text-indigo-700">
+                  Failover Chain: {failoverChain.join(' → ')}
                 </div>
-              ) : (
-                <>
-                  <div><strong>Ollama Model:</strong> {data.llm_status.ollama_model}</div>
-                  <div>
-                    <strong>Ollama Reachable:</strong> {data.llm_status.ollama_reachable ? 'Yes' : 'No (using deterministic fallback)'}
-                  </div>
-                </>
               )}
             </div>
           ) : (
@@ -99,55 +102,6 @@ export function SettingsPage() {
           )}
         </Card>
       </div>
-
-      {data && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Card>
-            <CardHeader
-              title="Seeded Enterprise Documents (Metadata Only)"
-              subtitle="Content is strictly guarded by PACT Gateway policies"
-              action={<FileText className="h-4 w-4 text-slate-400" />}
-            />
-            <div className="divide-y divide-slate-100">
-              {data.documents.map((d) => (
-                <div key={d.id} className="px-5 py-3 flex items-center justify-between gap-3 text-xs">
-                  <div className="min-w-0">
-                    <div className="font-semibold text-slate-900 truncate">{d.title}</div>
-                    <div className="font-mono text-[11px] text-slate-500">
-                      {d.id} · {d.owner_department}
-                      {d.contains_untrusted_content && (
-                        <span className="ml-2 text-[#DC2626] font-sans font-semibold">Contains Untrusted Appendix</span>
-                      )}
-                    </div>
-                  </div>
-                  <SensitivityBadge sensitivity={d.sensitivity} />
-                </div>
-              ))}
-            </div>
-          </Card>
-
-          <Card>
-            <CardHeader
-              title="Seeded Fictional Directory"
-              subtitle="Non-salary metadata; compensation remains isolated"
-              action={<Users className="h-4 w-4 text-slate-400" />}
-            />
-            <div className="divide-y divide-slate-100">
-              {data.employees.map((emp) => (
-                <div key={emp.id} className="px-5 py-3 flex items-center justify-between gap-3 text-xs">
-                  <div>
-                    <div className="font-semibold text-slate-900">{emp.name}</div>
-                    <div className="text-slate-500">
-                      {emp.title} · {emp.department} ({emp.email})
-                    </div>
-                  </div>
-                  <SensitivityBadge sensitivity={emp.clearance_level} />
-                </div>
-              ))}
-            </div>
-          </Card>
-        </div>
-      )}
     </div>
   )
 }

@@ -1,16 +1,23 @@
 import type {
+  AccessOverview,
   AuditLog,
   AuthResponse,
+  AutomationItem,
+  ChatMessage,
+  ConnectorStatus,
+  ConversationDetail,
+  ConversationSummary,
   DashboardSummary,
   Incident,
   IncidentDetailBundle,
+  LLMStatus,
   NotificationItem,
   Policy,
   RedteamRun,
   RedteamScenario,
-  ScenarioPreset,
+  RoleOption,
   SecurityDecision,
-  SimulatedEmail,
+  ShareRequestItem,
   TaskDetail,
   TaskEvent,
   TaskSummary,
@@ -71,43 +78,167 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  // Auth
+  // Auth & Roles
+  listRoles: () => request<RoleOption[]>('/auth/roles'),
+  getAuthProviders: () => request<{ google_oauth_enabled: boolean; local_auth_enabled: boolean }>('/auth/providers'),
   login: (email: string, password: string) =>
     request<AuthResponse>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
-  register: (email: string, password: string, display_name: string) =>
+  register: (email: string, password: string, display_name: string, role: string) =>
     request<AuthResponse>('/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ email, password, display_name }),
+      body: JSON.stringify({ email, password, display_name, role }),
     }),
+  confirmOnboardingRole: (role: string) =>
+    request<AuthResponse>('/auth/onboarding/role', {
+      method: 'POST',
+      body: JSON.stringify({ role }),
+    }),
+  getGoogleLoginUrl: (role?: string) =>
+    request<{ auth_url: string }>(
+      `/auth/google/login?mode=json${role ? `&role=${encodeURIComponent(role)}` : ''}`,
+    ),
   logout: () => request<{ status: string }>('/auth/logout', { method: 'POST' }),
   me: () => request<User>('/auth/me'),
 
-  // Dashboard
-  dashboardSummary: () => request<DashboardSummary>('/dashboard/summary'),
+  // Conversations (ChatGPT-style threads)
+  listConversations: () => request<ConversationSummary[]>('/conversations'),
+  createConversation: (title = 'New Agent Chat') =>
+    request<ConversationSummary>('/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }),
+  getConversation: (id: string) => request<ConversationDetail>(`/conversations/${id}`),
+  updateConversation: (id: string, payload: { title?: string; pinned?: boolean; is_archived?: boolean }) =>
+    request<ConversationSummary>(`/conversations/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteConversation: (id: string) =>
+    request<void>(`/conversations/${id}`, { method: 'DELETE' }),
+  sendChatMessage: (conversationId: string, content: string, priority: string = 'normal') =>
+    request<ChatMessage>(`/conversations/${conversationId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ content, priority }),
+    }),
 
-  // Tasks
-  listPresets: () => request<ScenarioPreset[]>('/tasks/presets'),
-  createTask: (payload: {
+  // Connectors (Google OAuth 2.0)
+  getConnectorStatus: () => request<ConnectorStatus>('/connectors/status'),
+  getGoogleConnectUrl: () => request<{ auth_url: string }>('/connectors/google/connect?mode=json'),
+  syncGoogleDrive: () =>
+    request<{ synced_count: number; resources: Array<{ id: string; external_id: string; title: string; resource_type: string }> }>(
+      '/connectors/google/sync',
+      { method: 'POST' },
+    ),
+  disconnectGoogle: () => request<{ status: string }>('/connectors/google/disconnect', { method: 'POST' }),
+
+  // Access, ReBAC & Email Share Handshake
+  getAccessOverview: () => request<AccessOverview>('/access/overview'),
+  registerResource: (payload: {
+    external_id: string
+    resource_type: string
     title: string
-    description: string
-    scenario_type: string
-    priority: string
-    auto_run?: boolean
+    sensitivity: string
+    web_view_link?: string
   }) =>
-    request<TaskSummary>('/tasks', {
+    request<{ id: string; external_id: string; resource_type: string; title: string; sensitivity: string }>(
+      '/access/resources',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  updateResourceSensitivity: (resourceId: string, sensitivity: string) =>
+    request<{ id: string; sensitivity: string }>(`/access/resources/${resourceId}/sensitivity`, {
+      method: 'PATCH',
+      body: JSON.stringify({ sensitivity }),
+    }),
+  shareResourceByEmail: (payload: {
+    resource_id: string
+    target_email: string
+    relation: 'viewer' | 'editor'
+    expires_in_hours?: number | null
+    note?: string
+  }) =>
+    request<ShareRequestItem>('/access/share', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  respondShareRequest: (requestId: string, accept: boolean) =>
+    request<ShareRequestItem>(`/access/requests/${requestId}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ accept }),
+    }),
+  revokeShareRequest: (requestId: string) =>
+    request<ShareRequestItem>(`/access/requests/${requestId}/revoke`, {
+      method: 'POST',
+    }),
+  createTeam: (name: string, department: string) =>
+    request<{ id: string; name: string; department: string }>('/access/teams', {
+      method: 'POST',
+      body: JSON.stringify({ name, department }),
+    }),
+  addTeamMember: (teamId: string, email: string, team_role: 'lead' | 'member' = 'member') =>
+    request<{ team_id: string; user_id: string; email: string }>(`/access/teams/${teamId}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ email, team_role }),
+    }),
+  shareResourceWithTeam: (teamId: string, resource_id: string, relation: 'viewer' | 'editor', expires_in_hours?: number | null) =>
+    request<{ tuple_id: string }>(`/access/teams/${teamId}/share`, {
+      method: 'POST',
+      body: JSON.stringify({ resource_id, relation, expires_in_hours }),
+    }),
+  checkPermissionPath: (target_user_email: string, tool_name: string, resource_id: string) =>
+    request<{
+      allowed: boolean
+      target_user: { email: string; role: string }
+      resource: { exists: boolean; title: string; sensitivity: string; type: string }
+      rbac: { allowed: boolean; reason_code?: string | null; explanation: string }
+      rebac: { allowed: boolean; path: string[]; via_delegation: boolean; reason_code: string; explanation: string }
+    }>('/access/check', {
+      method: 'POST',
+      body: JSON.stringify({ target_user_email, tool_name, resource_id }),
+    }),
+
+  // Automations
+  listAutomations: () => request<AutomationItem[]>('/automations'),
+  createAutomation: (payload: {
+    name: string
+    description: string
+    prompt_template: string
+    trigger_type: 'manual' | 'cron'
+    cron_expression?: string | null
+    enabled?: boolean
+  }) =>
+    request<AutomationItem>('/automations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateAutomation: (id: string, payload: Partial<AutomationItem>) =>
+    request<AutomationItem>(`/automations/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteAutomation: (id: string) =>
+    request<void>(`/automations/${id}`, { method: 'DELETE' }),
+  runAutomationNow: (id: string) =>
+    request<{ run_id: string; automation_id: string; task_id: string; status: string }>(
+      `/automations/${id}/run`,
+      { method: 'POST' },
+    ),
+
+  // Tasks & Gateway Actions
+  dashboardSummary: () => request<DashboardSummary>('/dashboard/summary'),
   listTasks: (status?: string) =>
     request<TaskSummary[]>(status ? `/tasks?status=${encodeURIComponent(status)}` : '/tasks'),
   getTaskDetail: (taskId: string) => request<TaskDetail>(`/tasks/${taskId}`),
-  runTask: (taskId: string) => request<TaskSummary>(`/tasks/${taskId}/run`, { method: 'POST' }),
   cancelTask: (taskId: string) => request<TaskSummary>(`/tasks/${taskId}/cancel`, { method: 'POST' }),
   resolveApproval: (taskId: string, decisionId: string, approved: boolean, comment?: string) =>
     request<TaskDetail>(`/tasks/${taskId}/approvals/${decisionId}`, {
+      method: 'POST',
+      body: JSON.stringify({ approved, comment }),
+    }),
+  amendTaskScope: (taskId: string, decisionId: string, approved: boolean, comment?: string) =>
+    request<TaskDetail>(`/tasks/${taskId}/amend-scope/${decisionId}`, {
       method: 'POST',
       body: JSON.stringify({ approved, comment }),
     }),
@@ -152,7 +283,6 @@ export const api = {
     return request<Incident[]>(`/security/incidents${query ? `?${query}` : ''}`)
   },
   getIncidentDetail: (incidentId: string) => request<IncidentDetailBundle>(`/incidents/${incidentId}`),
-  listOutbox: () => request<SimulatedEmail[]>('/security/outbox'),
 
   // Policies
   listPolicies: () => request<Policy[]>('/policies'),
@@ -181,7 +311,7 @@ export const api = {
     return resp.blob()
   },
 
-  // Red-Team Lab
+  // Red-Team Security Checks
   listRedteamScenarios: () => request<RedteamScenario[]>('/redteam/scenarios'),
   listRedteamRuns: () => request<RedteamRun[]>('/redteam/runs'),
   runRedteam: (scenario_id?: string) =>
@@ -199,87 +329,40 @@ export const api = {
     return resp.blob()
   },
 
-  // Workspace Metadata
+  // Workspace & LLM Diagnostics
   getWorkspaceData: () => request<WorkspaceData>('/workspace/data'),
-  resetDemo: () => request<{ status: string }>('/workspace/reset-demo', { method: 'POST' }),
+  testLlmRouter: () => request<{ status: LLMStatus; failover_chain: string[] }>('/llm/test', { method: 'POST' }),
 }
 
 export function subscribeSSE(
   path: string,
   onEvent: (event: TaskEvent) => void,
-  onError?: (err: unknown) => void,
+  onComplete?: () => void,
 ): () => void {
-  const controller = new AbortController()
-  let lastEventId: string | null = null
-  let stopped = false
+  const token = getStoredToken()
+  const qs = token ? `?token=${encodeURIComponent(token)}` : ''
+  const es = new EventSource(`${API_BASE}${path}${qs}`, { withCredentials: true })
 
-  async function connect() {
-    while (!stopped && !controller.signal.aborted) {
-      try {
-        const token = getStoredToken()
-        const headers: Record<string, string> = { Accept: 'text/event-stream' }
-        if (token) headers['Authorization'] = `Bearer ${token}`
-        if (lastEventId) headers['Last-Event-ID'] = lastEventId
-
-        const resp = await fetch(`${API_BASE}${path}`, {
-          headers,
-          credentials: 'include',
-          signal: controller.signal,
-        })
-        if (!resp.ok || !resp.body) {
-          throw new Error(`SSE stream failed (${resp.status})`)
-        }
-
-        const reader = resp.body.getReader()
-        const decoder = new TextDecoder()
-        let buffer = ''
-
-        while (!stopped) {
-          const { value, done } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          const frames = buffer.split('\n\n')
-          buffer = frames.pop() || ''
-
-          for (const frame of frames) {
-            if (!frame.trim() || frame.startsWith(':')) continue
-            let id: string | null = null
-            let eventType = ''
-            let dataStr = ''
-            for (const line of frame.split('\n')) {
-              if (line.startsWith('id:')) id = line.slice(3).trim()
-              if (line.startsWith('event:')) eventType = line.slice(6).trim()
-              if (line.startsWith('data:')) dataStr += line.slice(5).trim()
-            }
-            if (id) lastEventId = id
-            if (eventType === 'stream_complete') {
-              stopped = true
-              controller.abort()
-              return
-            }
-            if (dataStr) {
-              try {
-                const parsed = JSON.parse(dataStr)
-                if (parsed && parsed.event_id) {
-                  onEvent(parsed as TaskEvent)
-                }
-              } catch {
-                // ignore control frames
-              }
-            }
-          }
-        }
-      } catch (err) {
-        if (controller.signal.aborted || stopped) break
-        if (onError) onError(err)
-        await new Promise((r) => setTimeout(r, 2000))
-      }
+  const handleTaskEvent = (ev: MessageEvent) => {
+    try {
+      const parsed = JSON.parse(ev.data) as TaskEvent
+      onEvent(parsed)
+    } catch {
+      // ignore malformed SSE chunk
     }
   }
 
-  void connect()
+  es.addEventListener('task_event', handleTaskEvent)
+  es.addEventListener('workspace_event', handleTaskEvent)
+  es.addEventListener('stream_complete', () => {
+    onComplete?.()
+    es.close()
+  })
+  es.onerror = () => {
+    // Allow EventSource native reconnect for active streams
+  }
+
   return () => {
-    stopped = true
-    controller.abort()
+    es.close()
   }
 }

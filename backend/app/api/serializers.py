@@ -1,20 +1,19 @@
 from sqlalchemy.orm import Session
 
-from app.models.enterprise import SimulatedEmail
 from app.models.redteam import RedteamRun
-from app.models.security import Event, Incident, SecurityDecision
+from app.models.security import DataProvenanceRecord, Event, Incident, SecurityDecision
 from app.models.task import Task
 from app.models.user import User
 from app.schemas.auth import UserResponse
 from app.schemas.security import RedteamResultResponse, RedteamRunResponse
 from app.schemas.tasks import (
     AgentActionResponse,
+    DataProvenanceResponse,
     EventResponse,
     IncidentEdgeResponse,
     IncidentNodeResponse,
     IncidentResponse,
     SecurityDecisionResponse,
-    SimulatedEmailResponse,
     TaskDetailResponse,
     TaskStepResponse,
     TaskSummaryResponse,
@@ -22,15 +21,17 @@ from app.schemas.tasks import (
 
 
 def serialize_user(user: User) -> UserResponse:
-    is_protected = user.environment == "protected"
     return UserResponse(
         id=user.id,
         email=user.email,
         display_name=user.display_name,
         role=user.role,
-        environment="protected" if is_protected else "normal",
-        environment_label="PACT Protected Workspace" if is_protected else "Normal Workspace (Unprotected Simulation)",
-        protection_enabled=is_protected,
+        role_confirmed=bool(user.role_confirmed),
+        auth_provider=user.auth_provider or "local",
+        avatar_url=user.avatar_url,
+        environment="protected",
+        environment_label="PACT Protected Workspace",
+        protection_enabled=True,
         created_at=user.created_at,
     )
 
@@ -39,12 +40,15 @@ def serialize_task_summary(task: Task) -> TaskSummaryResponse:
     steps = list(task.steps or [])
     return TaskSummaryResponse(
         id=task.id,
+        conversation_id=task.conversation_id,
+        automation_id=task.automation_id,
         title=task.title,
         description=task.description,
         scenario_type=task.scenario_type,
+        run_mode=task.run_mode or "live_google",
         priority=task.priority,
         status=task.status,
-        environment=task.environment,
+        environment="protected",
         llm_provider_used=task.llm_provider_used,
         is_contained=task.is_contained,
         containment_reason=task.containment_reason,
@@ -62,7 +66,7 @@ def serialize_incident(incident: Incident) -> IncidentResponse:
     return IncidentResponse(
         id=incident.id,
         task_id=incident.task_id,
-        environment=incident.environment,
+        environment="protected",
         title=incident.title,
         severity=incident.severity,
         status=incident.status,
@@ -114,17 +118,19 @@ def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
         .order_by(Event.created_at.asc(), Event.id.asc())
         .all()
     )
-    incident = db.query(Incident).filter(Incident.task_id == task.id).first()
-    emails = (
-        db.query(SimulatedEmail)
-        .filter(SimulatedEmail.task_id == task.id)
-        .order_by(SimulatedEmail.created_at.asc())
+    provenance = (
+        db.query(DataProvenanceRecord)
+        .filter(DataProvenanceRecord.task_id == task.id)
+        .order_by(DataProvenanceRecord.created_at.asc())
         .all()
     )
+    incident = db.query(Incident).filter(Incident.task_id == task.id).first()
 
     return TaskDetailResponse(
         **summary.model_dump(),
         task_scope=task.task_scope or {},
+        intent_contract_json=task.intent_contract_json or {},
+        contract_amendments_json=list(task.contract_amendments_json or []),
         steps=[
             TaskStepResponse(
                 id=s.id,
@@ -132,7 +138,10 @@ def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
                 step_key=s.step_key,
                 description=s.description,
                 tool_name=s.tool_name,
+                connector_name=s.connector_name or "pact",
                 arguments=s.arguments or {},
+                input_bindings=s.input_bindings or {},
+                output_json=s.output_json or {},
                 expected_output=s.expected_output,
                 status=s.status,
                 result_summary=s.result_summary,
@@ -140,7 +149,7 @@ def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
                 started_at=s.started_at,
                 completed_at=s.completed_at,
             )
-            for s in sorted(task.steps, key=lambda x: x.step_order)
+            for s in sorted(task.steps, key=lambda item: item.step_order)
         ],
         actions=[
             AgentActionResponse(
@@ -153,11 +162,13 @@ def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
                 resource_id=a.resource_id,
                 arguments_summary=a.arguments_summary,
                 arguments_json=a.arguments_json or {},
+                arguments_hash=a.arguments_hash,
+                token_consumed_at=a.token_consumed_at,
                 execution_status=a.execution_status,
                 result_summary=a.result_summary,
                 created_at=a.created_at,
             )
-            for a in task.actions
+            for a in sorted(task.actions, key=lambda item: item.created_at)
         ],
         decisions=[
             SecurityDecisionResponse(
@@ -170,17 +181,35 @@ def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
                 reason_codes=d.reason_codes or [],
                 explanation=d.explanation,
                 policy_ids=d.policy_ids or [],
+                policy_version=d.policy_version or "v2.0",
+                arguments_hash=d.arguments_hash,
+                approval_expires_at=d.approval_expires_at,
+                decision_receipt_json=d.decision_receipt_json or {},
                 approved_by=d.approved_by,
                 approved_at=d.approved_at,
                 created_at=d.created_at,
             )
             for d in decisions
         ],
+        provenance=[
+            DataProvenanceResponse(
+                id=p.id,
+                task_id=p.task_id,
+                step_id=p.step_id,
+                source_type=p.source_type,
+                source_id=p.source_id,
+                trust_label=p.trust_label,
+                classification=p.classification,
+                parent_data_ids=list(p.parent_data_ids or []),
+                created_at=p.created_at,
+            )
+            for p in provenance
+        ],
         events=[
             EventResponse(
                 event_id=e.id,
                 task_id=e.task_id,
-                environment=e.environment,
+                environment="protected",
                 type=e.event_type,
                 severity=e.severity,
                 status=e.status,
@@ -194,28 +223,13 @@ def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
             for e in events
         ],
         incident=serialize_incident(incident) if incident else None,
-        simulated_emails=[
-            SimulatedEmailResponse(
-                id=m.id,
-                task_id=m.task_id,
-                environment=m.environment,
-                sender=m.sender,
-                recipient=m.recipient,
-                subject=m.subject,
-                body=m.body,
-                status=m.status,
-                sensitivity=m.sensitivity,
-                created_at=m.created_at,
-            )
-            for m in emails
-        ],
     )
 
 
 def serialize_redteam_run(run: RedteamRun) -> RedteamRunResponse:
     return RedteamRunResponse(
         id=run.id,
-        environment=run.environment,
+        environment="protected",
         status=run.status,
         total_scenarios=run.total_scenarios,
         passed_count=run.passed_count,
@@ -237,6 +251,6 @@ def serialize_redteam_run(run: RedteamRun) -> RedteamRunResponse:
                 details=r.details or {},
                 created_at=r.created_at,
             )
-            for r in run.results
+            for r in sorted(run.results, key=lambda item: (item.details or {}).get("scenario_code", item.scenario_id))
         ],
     )

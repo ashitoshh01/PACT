@@ -62,6 +62,10 @@ def extract_token_from_request(request: Request) -> Optional[str]:
     cookie_token = request.cookies.get(settings.COOKIE_NAME)
     if cookie_token:
         return cookie_token
+    if request.method == "GET" and request.url.path.endswith(("/events", "/events/stream")):
+        qp_token = request.query_params.get("token")
+        if qp_token:
+            return qp_token.strip()
     return None
 
 

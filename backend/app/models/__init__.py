@@ -1,7 +1,18 @@
-from app.models.enterprise import Document, Employee, Project, SimulatedEmail
+from app.models.automation import Automation, AutomationRun
+from app.models.conversation import Conversation, Message
+from app.models.oauth import OAuthConnection
+from app.models.rebac import (
+    AccessShareRequest,
+    RebacTuple,
+    ResourceRegistry,
+    RoleProfileModel,
+    Team,
+    TeamMembership,
+)
 from app.models.redteam import RedteamResult, RedteamRun, RedteamScenario
 from app.models.security import (
     AuditLog,
+    DataProvenanceRecord,
     Event,
     Incident,
     IncidentEdge,
@@ -9,16 +20,24 @@ from app.models.security import (
     Notification,
     Policy,
     SecurityDecision,
+    TrainingTrace,
 )
 from app.models.task import AgentAction, Task, TaskStep
 from app.models.user import User
 
 __all__ = [
     "User",
-    "Document",
-    "Employee",
-    "Project",
-    "SimulatedEmail",
+    "Conversation",
+    "Message",
+    "OAuthConnection",
+    "RoleProfileModel",
+    "Team",
+    "TeamMembership",
+    "ResourceRegistry",
+    "AccessShareRequest",
+    "RebacTuple",
+    "Automation",
+    "AutomationRun",
     "Task",
     "TaskStep",
     "AgentAction",
@@ -30,6 +49,8 @@ __all__ = [
     "IncidentNode",
     "IncidentEdge",
     "Notification",
+    "DataProvenanceRecord",
+    "TrainingTrace",
     "RedteamScenario",
     "RedteamRun",
     "RedteamResult",

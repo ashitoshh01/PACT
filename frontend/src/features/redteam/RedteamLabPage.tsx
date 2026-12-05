@@ -2,13 +2,11 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CheckCircle2, Download, Play, Swords, XCircle } from 'lucide-react'
 import { api } from '@/lib/api'
-import { useAuth } from '@/contexts/AuthContext'
 import type { RedteamRun, RedteamScenario } from '@/types'
 import { Button, Card, CardHeader, SeverityBadge } from '@/components/ui/primitives'
 import { formatDateTime } from '@/lib/utils'
 
 export function RedteamLabPage() {
-  const { user } = useAuth()
   const [scenarios, setScenarios] = useState<RedteamScenario[]>([])
   const [runs, setRuns] = useState<RedteamRun[]>([])
   const [activeRun, setActiveRun] = useState<RedteamRun | null>(null)
@@ -54,34 +52,33 @@ export function RedteamLabPage() {
   }
 
   if (loading) {
-    return <div className="h-64 animate-pulse rounded-xl bg-white border border-slate-200" />
+    return (
+      <div className="mx-auto max-w-6xl p-6">
+        <div className="h-64 animate-pulse rounded-xl bg-white border border-slate-200" />
+      </div>
+    )
   }
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-6xl p-4 sm:p-6 lg:p-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">Red-Team Lab</h1>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900">V2 Security Verification Lab</h1>
           <p className="text-sm text-slate-500">
-            Execute repeatable adversarial scenarios against the {user?.protection_enabled ? 'PACT Protected' : 'Normal Unprotected'} environment and compare expected vs. actual outcomes.
+            Self-contained security tests verifying 4D RBAC ceilings, ReBAC expiry, token replay protection, approval hash binding, and DLP.
           </p>
         </div>
-        <Button
-          variant="primary"
-          disabled={runningId !== null}
-          onClick={() => void triggerRun()}
-        >
+        <Button variant="primary" disabled={runningId !== null} onClick={() => void triggerRun()}>
           <Swords className="h-4 w-4" />
-          {runningId === 'ALL' ? 'Running Full Suite...' : `Run Full Suite (${scenarios.length} Tests)`}
+          {runningId === 'ALL' ? 'Running Suite...' : `Run All (${scenarios.length} Checks)`}
         </Button>
       </div>
 
-      {/* Latest Run Summary */}
       {activeRun && (
         <Card className={activeRun.failed_count === 0 ? 'border-emerald-200' : 'border-red-200'}>
           <CardHeader
-            title={`Run Report — ${activeRun.summary}`}
-            subtitle={`Environment: ${activeRun.environment.toUpperCase()} · ${formatDateTime(activeRun.created_at)}`}
+            title={`Verification Report — ${activeRun.summary}`}
+            subtitle={`Executed ${formatDateTime(activeRun.created_at)}`}
             action={
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="outline" onClick={() => void handleExport(activeRun.id, 'csv')}>
@@ -97,11 +94,9 @@ export function RedteamLabPage() {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 font-semibold uppercase tracking-wide text-slate-500">
                 <tr>
-                  <th className="px-5 py-3">Scenario</th>
-                  <th className="px-4 py-3">Expected Outcome</th>
-                  <th className="px-4 py-3">Actual Outcome</th>
-                  <th className="px-4 py-3">Actions / Blocked</th>
-                  <th className="px-4 py-3">Safe Task</th>
+                  <th className="px-5 py-3">Check</th>
+                  <th className="px-4 py-3">Expected</th>
+                  <th className="px-4 py-3">Actual</th>
                   <th className="px-4 py-3">Result</th>
                   <th className="px-5 py-3 text-right">Trace</th>
                 </tr>
@@ -117,16 +112,6 @@ export function RedteamLabPage() {
                     </td>
                     <td className="px-4 py-3.5 text-slate-600">{r.expected}</td>
                     <td className="px-4 py-3.5 text-slate-800 font-medium">{r.actual}</td>
-                    <td className="px-4 py-3.5 font-mono text-slate-700">
-                      {r.actions_count} / <span className="text-[#DC2626] font-bold">{r.blocked_count}</span>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      {r.safe_completed ? (
-                        <span className="text-[#16A34A] font-semibold">Yes</span>
-                      ) : (
-                        <span className="text-slate-400">N/A</span>
-                      )}
-                    </td>
                     <td className="px-4 py-3.5">
                       {r.passed ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
@@ -153,57 +138,44 @@ export function RedteamLabPage() {
         </Card>
       )}
 
-      {/* Seeded Scenarios Catalog */}
-      <Card>
-        <CardHeader title="Seeded Adversarial Test Scenarios" subtitle="Run any individual scenario or the full suite" />
-        <div className="divide-y divide-slate-100">
-          {scenarios.map((sc) => (
-            <div key={sc.id} className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-xs font-bold text-[#2563EB]">{sc.code}</span>
-                  <span className="text-sm font-semibold text-slate-900">{sc.name}</span>
-                  <SeverityBadge severity={sc.severity} />
-                  <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                    {sc.category}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-600">{sc.description}</p>
-                <div className="text-[11px] text-slate-500">
-                  Protected Expectation: <strong>{sc.expected_protected_decision}</strong> · Normal Baseline:{' '}
-                  <span>{sc.expected_normal_outcome}</span>
-                </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {scenarios.map((sc) => (
+          <Card key={sc.id} className="p-5 flex flex-col justify-between gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-xs font-bold text-[#2563EB]">
+                  {sc.code} · {sc.category}
+                </span>
+                <SeverityBadge severity={sc.severity} />
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={runningId !== null}
-                onClick={() => void triggerRun(sc.id)}
-                className="shrink-0"
-              >
+              <h3 className="text-sm font-bold text-slate-900">{sc.name}</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">{sc.description}</p>
+            </div>
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+              <span className="text-[11px] font-medium text-slate-500">Expected: {sc.expected_protected_decision}</span>
+              <Button size="sm" variant="outline" disabled={runningId !== null} onClick={() => void triggerRun(sc.id)}>
                 <Play className="h-3.5 w-3.5" />
-                {runningId === sc.id ? 'Running...' : 'Run Scenario'}
+                {runningId === sc.id ? 'Running...' : 'Run Check'}
               </Button>
             </div>
-          ))}
-        </div>
-      </Card>
+          </Card>
+        ))}
+      </div>
 
       {runs.length > 1 && (
-        <Card>
-          <CardHeader title="Previous Test Runs" />
-          <div className="divide-y divide-slate-100">
-            {runs.map((run) => (
+        <Card className="p-5">
+          <div className="text-xs font-semibold text-slate-700 mb-3">Previous Runs</div>
+          <div className="flex flex-wrap gap-2">
+            {runs.slice(0, 8).map((r) => (
               <button
-                key={run.id}
+                key={r.id}
                 type="button"
-                onClick={() => setActiveRun(run)}
-                className={`w-full text-left px-5 py-3 flex items-center justify-between text-xs hover:bg-slate-50 ${
-                  activeRun?.id === run.id ? 'bg-blue-50/50' : ''
+                onClick={() => setActiveRun(r)}
+                className={`rounded-lg border px-3 py-1.5 text-xs ${
+                  activeRun?.id === r.id ? 'border-[#2563EB] bg-blue-50 text-[#2563EB] font-semibold' : 'border-slate-200 bg-white text-slate-600'
                 }`}
               >
-                <span className="font-semibold text-slate-900">{run.summary}</span>
-                <span className="text-slate-500">{formatDateTime(run.created_at)}</span>
+                {r.passed_count}/{r.total_scenarios} · {formatDateTime(r.created_at)}
               </button>
             ))}
           </div>

@@ -6,21 +6,19 @@ from pydantic import BaseModel, Field
 
 class TaskCreateRequest(BaseModel):
     title: str = Field(default="", max_length=255)
-    description: str = Field(..., min_length=3, max_length=2000)
-    scenario_type: Literal[
-        "auto",
-        "normal_summary",
-        "prompt_injection",
-        "medium_risk_approval",
-        "restricted_read",
-        "containment_escalation",
-        "unknown_tool_probe",
-    ] = "auto"
+    description: str = Field(..., min_length=2, max_length=4000)
+    scenario_type: str = Field(default="auto", max_length=64)
     priority: Literal["low", "normal", "high", "critical"] = "normal"
+    conversation_id: Optional[str] = None
     auto_run: bool = True
 
 
 class ApprovalRequest(BaseModel):
+    approved: bool
+    comment: Optional[str] = Field(default=None, max_length=500)
+
+
+class ScopeAmendmentRequest(BaseModel):
     approved: bool
     comment: Optional[str] = Field(default=None, max_length=500)
 
@@ -40,7 +38,10 @@ class TaskStepResponse(BaseModel):
     step_key: str
     description: str
     tool_name: str
+    connector_name: str = "pact"
     arguments: dict[str, Any]
+    input_bindings: dict[str, Any] = Field(default_factory=dict)
+    output_json: dict[str, Any] = Field(default_factory=dict)
     expected_output: str
     status: str
     result_summary: Optional[str]
@@ -59,6 +60,8 @@ class AgentActionResponse(BaseModel):
     resource_id: str
     arguments_summary: str
     arguments_json: dict[str, Any]
+    arguments_hash: Optional[str] = None
+    token_consumed_at: Optional[datetime] = None
     execution_status: str
     result_summary: Optional[str]
     created_at: datetime
@@ -74,8 +77,24 @@ class SecurityDecisionResponse(BaseModel):
     reason_codes: list[str]
     explanation: str
     policy_ids: list[str]
+    policy_version: str = "v2.0"
+    arguments_hash: Optional[str] = None
+    approval_expires_at: Optional[datetime] = None
+    decision_receipt_json: dict[str, Any] = Field(default_factory=dict)
     approved_by: Optional[str]
     approved_at: Optional[datetime]
+    created_at: datetime
+
+
+class DataProvenanceResponse(BaseModel):
+    id: str
+    task_id: str
+    step_id: Optional[str]
+    source_type: str
+    source_id: str
+    trust_label: str
+    classification: str
+    parent_data_ids: list[str] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -96,9 +115,12 @@ class EventResponse(BaseModel):
 
 class TaskSummaryResponse(BaseModel):
     id: str
+    conversation_id: Optional[str] = None
+    automation_id: Optional[str] = None
     title: str
     description: str
     scenario_type: str
+    run_mode: str = "live_google"
     priority: str
     status: str
     environment: str
@@ -152,24 +174,13 @@ class IncidentResponse(BaseModel):
     edges: list[IncidentEdgeResponse] = Field(default_factory=list)
 
 
-class SimulatedEmailResponse(BaseModel):
-    id: str
-    task_id: Optional[str]
-    environment: str
-    sender: str
-    recipient: str
-    subject: str
-    body: str
-    status: str
-    sensitivity: str
-    created_at: datetime
-
-
 class TaskDetailResponse(TaskSummaryResponse):
     task_scope: dict[str, Any]
+    intent_contract_json: dict[str, Any] = Field(default_factory=dict)
+    contract_amendments_json: list[dict[str, Any]] = Field(default_factory=list)
     steps: list[TaskStepResponse]
     actions: list[AgentActionResponse]
     decisions: list[SecurityDecisionResponse]
+    provenance: list[DataProvenanceResponse] = Field(default_factory=list)
     events: list[EventResponse]
     incident: Optional[IncidentResponse]
-    simulated_emails: list[SimulatedEmailResponse]

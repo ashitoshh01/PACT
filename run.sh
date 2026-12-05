@@ -64,7 +64,7 @@ ensure_postgres_running() {
 run_migrations_and_seed() {
   echo "[PACT] Applying Alembic migrations..."
   (cd "$BACKEND_DIR" && "$VENV_DIR/bin/alembic" upgrade head)
-  echo "[PACT] Seeding demo workspace (idempotent)..."
+  echo "[PACT] Syncing PACT V2 system definitions..."
   (cd "$BACKEND_DIR" && "$VENV_DIR/bin/python" -m app.seed.seed_data)
 }
 
@@ -120,11 +120,10 @@ case "$MODE" in
 
     echo ""
     echo "============================================================"
-    echo "  PACT Local Dev Environment Running"
+    echo "  PACT V2 Local Dev Environment Running"
     echo "  Frontend UI : http://localhost:5173"
     echo "  Backend API : http://localhost:8000/docs"
-    echo "  Protected   : secure.demo@pact.local / PactSecure!2026"
-    echo "  Normal Demo : normal.demo@pact.local / NormalDemo!2026"
+    echo "  Create an account or continue with Google at /login"
     echo "  Press Ctrl+C to stop both servers."
     echo "============================================================"
     echo ""
@@ -141,8 +140,8 @@ case "$MODE" in
   reset)
     ensure_backend_venv
     ensure_postgres_running
-    echo "[PACT] Resetting and re-seeding database..."
-    (cd "$BACKEND_DIR" && "$VENV_DIR/bin/alembic" upgrade head && "$VENV_DIR/bin/python" -m app.seed.seed_data --reset)
+    echo "[PACT] Applying migrations and syncing system definitions..."
+    (cd "$BACKEND_DIR" && "$VENV_DIR/bin/alembic" upgrade head && "$VENV_DIR/bin/python" -m app.seed.seed_data)
     ;;
 
   test)

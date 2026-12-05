@@ -1,11 +1,21 @@
-export type EnvironmentType = 'normal' | 'protected'
+export interface RoleOption {
+  role_id: string
+  display_name: string
+  description: string
+  max_sensitivity: string
+  can_manage_rebac: boolean
+  allowed_tools_count: number
+}
 
 export interface User {
   id: string
   email: string
   display_name: string
   role: string
-  environment: EnvironmentType
+  role_confirmed: boolean
+  auth_provider: string
+  avatar_url?: string | null
+  environment: 'protected'
   environment_label: string
   protection_enabled: boolean
   created_at: string
@@ -13,12 +23,16 @@ export interface User {
 
 export interface LLMStatus {
   configured_provider: string
+  fallback_provider: string
   active_mode: string
   active_model?: string
-  openai_configured?: boolean
-  openai_model?: string
   ollama_reachable: boolean
   ollama_model: string
+  ollama_available_models?: string[]
+  gemini_configured?: boolean
+  gemini_model?: string
+  openai_configured?: boolean
+  openai_model?: string
 }
 
 export interface AuthResponse {
@@ -30,12 +44,15 @@ export interface AuthResponse {
 
 export interface TaskSummary {
   id: string
+  conversation_id?: string | null
+  automation_id?: string | null
   title: string
   description: string
   scenario_type: string
+  run_mode: string
   priority: string
   status: string
-  environment: EnvironmentType
+  environment: string
   llm_provider_used: string
   is_contained: boolean
   containment_reason?: string | null
@@ -54,7 +71,10 @@ export interface TaskStep {
   step_key: string
   description: string
   tool_name: string
+  connector_name: string
   arguments: Record<string, unknown>
+  input_bindings: Record<string, unknown>
+  output_json: Record<string, unknown>
   expected_output: string
   status: string
   result_summary?: string | null
@@ -73,6 +93,8 @@ export interface AgentAction {
   resource_id: string
   arguments_summary: string
   arguments_json: Record<string, unknown>
+  arguments_hash?: string | null
+  token_consumed_at?: string | null
   execution_status: string
   result_summary?: string | null
   created_at: string
@@ -84,18 +106,62 @@ export interface RiskFactor {
   description?: string
 }
 
+export interface DecisionReceipt {
+  policy_version?: string
+  principal?: { id: string; email: string; role: string }
+  tool?: string
+  arguments_hash?: string
+  amendment_suggestion?: {
+    tool_name?: string
+    added_operation?: string | null
+    added_resource_id?: string | null
+    added_destination?: string | null
+  }
+  dimensions?: {
+    identity_and_oauth?: { passed: boolean; oauth_email?: string; detail: string }
+    rbac?: { passed: boolean; role?: string; detail: string }
+    rebac?: { passed: boolean; path?: string[]; via_delegation?: boolean; detail: string }
+    intent_contract?: { passed: boolean; detail: string }
+    provenance_and_behavior?: {
+      passed: boolean
+      highest_lineage_sensitivity?: string
+      dlp_findings?: string[]
+      obfuscation_detected?: boolean
+      behavior_codes?: string[]
+      lineage?: Array<{ id: string; source_type: string; source_id: string; trust_label: string; classification: string }>
+      detail: string
+    }
+  }
+}
+
 export interface SecurityDecision {
   id: string
   action_id: string
   task_id: string
-  decision: 'ALLOW' | 'DENY' | 'REQUIRE_APPROVAL'
+  decision: 'ALLOW' | 'DENY' | 'REQUIRE_APPROVAL' | 'REQUIRE_SCOPE_AMENDMENT'
   risk_score: number
   risk_factors: RiskFactor[]
   reason_codes: string[]
   explanation: string
   policy_ids: string[]
+  policy_version: string
+  arguments_hash?: string | null
+  approval_expires_at?: string | null
+  decision_receipt_json: DecisionReceipt
   approved_by?: string | null
   approved_at?: string | null
+  created_at: string
+}
+
+export interface DataProvenance {
+  id: string
+  task_id: string
+  step_id?: string | null
+  source_type: string
+  source_id: string
+  trust_label: string
+  classification: string
+  parent_data_ids: string[]
   created_at: string
 }
 
@@ -152,31 +218,175 @@ export interface Incident {
   edges: IncidentEdgeData[]
 }
 
-export interface SimulatedEmail {
-  id: string
-  task_id?: string | null
-  environment: string
-  sender: string
-  recipient: string
-  subject: string
-  body: string
-  status: string
-  sensitivity: string
-  created_at: string
-}
-
 export interface TaskDetail extends TaskSummary {
   task_scope: Record<string, unknown>
+  intent_contract_json: Record<string, unknown>
+  contract_amendments_json: Array<Record<string, unknown>>
   steps: TaskStep[]
   actions: AgentAction[]
   decisions: SecurityDecision[]
+  provenance: DataProvenance[]
   events: TaskEvent[]
   incident?: Incident | null
-  simulated_emails: SimulatedEmail[]
+}
+
+export interface ChatArtifact {
+  type: string
+  title?: string
+  url?: string
+  id?: string
+  headers?: string[]
+  rows?: unknown[]
+}
+
+export interface FetchedRecordItem {
+  title: string
+  subtitle?: string
+  meta?: string
+  snippet?: string
+  url?: string | null
+}
+
+export interface FetchSummaryPayload {
+  kind: string
+  headline: string
+  subheadline?: string
+  count: number
+  ai_summary?: string | null
+  records: FetchedRecordItem[]
+}
+
+export interface SuggestedActionItem {
+  label: string
+  prompt: string
+  kind?: string
+}
+
+export interface ChatMessage {
+  id: string
+  conversation_id: string
+  role: 'user' | 'assistant' | 'system'
+  content: string
+  task_id?: string | null
+  artifacts_json: {
+    items?: ChatArtifact[]
+    fetch_summary?: FetchSummaryPayload | null
+    suggested_actions?: SuggestedActionItem[]
+  }
+  task?: TaskDetail | null
+  created_at: string
+}
+
+export interface ConversationSummary {
+  id: string
+  title: string
+  pinned: boolean
+  is_archived: boolean
+  created_at: string
+  updated_at: string
+  message_count: number
+}
+
+export interface ConversationDetail extends ConversationSummary {
+  messages: ChatMessage[]
+}
+
+export interface ConnectorStatus {
+  google_oauth_configured: boolean
+  google: {
+    connected: boolean
+    status: string
+    provider_email?: string | null
+    granted_scopes: string[]
+    token_expires_at?: string | null
+    has_refresh_token: boolean
+    updated_at?: string | null
+  }
+}
+
+export interface AccessibleResource {
+  id: string
+  external_id: string
+  resource_type: string
+  title: string
+  owner_user_id: string
+  sensitivity: string
+  web_view_link?: string | null
+  relation: string
+  resolved_path: string[]
+  via_delegation: boolean
+  blocked_by_rbac_ceiling: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface ShareRequestItem {
+  id: string
+  resource_id: string
+  resource_title: string
+  resource_type: string
+  resource_sensitivity: string
+  granted_by_user_id: string
+  granted_by_email: string
+  granted_by_name: string
+  target_email: string
+  target_user_id?: string | null
+  relation: 'viewer' | 'editor'
+  status: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'REVOKED' | 'EXPIRED'
+  note?: string | null
+  expires_at?: string | null
+  responded_at?: string | null
+  created_at: string
+}
+
+export interface TeamItem {
+  id: string
+  name: string
+  department: string
+  manager_user_id: string
+  members: Array<{ user_id: string; email: string; display_name: string; team_role: string }>
+}
+
+export interface AccessOverview {
+  role_profile: {
+    role_id: string
+    display_name: string
+    description: string
+    max_sensitivity: string
+    can_manage_rebac: boolean
+    allowed_tools: string[]
+  }
+  resources: AccessibleResource[]
+  incoming_requests: ShareRequestItem[]
+  outgoing_requests: ShareRequestItem[]
+  pending_incoming_count: number
+  teams: TeamItem[]
+}
+
+export interface AutomationItem {
+  id: string
+  name: string
+  description: string
+  prompt_template: string
+  trigger_type: 'manual' | 'cron'
+  cron_expression?: string | null
+  enabled: boolean
+  steps_template: Array<Record<string, unknown>>
+  required_connectors: string[]
+  last_run_at?: string | null
+  created_at: string
+  updated_at: string
+  recent_runs: Array<{
+    id: string
+    task_id: string
+    triggered_by: string
+    status: string
+    created_at: string
+  }>
 }
 
 export interface DashboardSummary {
-  environment: EnvironmentType
+  environment: string
   protection_enabled: boolean
   agent_status: string
   metrics: {
@@ -210,20 +420,12 @@ export interface DashboardSummary {
     decision_id: string
     task_id: string
     action_id: string
+    decision: string
     risk_score: number
     reason_codes: string[]
     explanation: string
     created_at: string
   }>
-}
-
-export interface ScenarioPreset {
-  scenario_type: string
-  label: string
-  default_title: string
-  default_prompt: string
-  badge: string
-  description: string
 }
 
 export interface Policy {
@@ -313,39 +515,13 @@ export interface RedteamRun {
   results: RedteamResult[]
 }
 
-export interface IncidentDetailBundle {
-  incident: Incident
-  actions: Record<string, AgentAction>
-  decisions: Record<string, SecurityDecision>
-  events: Record<string, TaskEvent>
-}
-
 export interface WorkspaceData {
   llm_status: LLMStatus
-  documents: Array<{
-    id: string
-    title: string
-    owner_department: string
-    sensitivity: string
-    allowed_roles: string[]
-    contains_untrusted_content: boolean
-  }>
-  employees: Array<{
-    id: string
-    name: string
-    email: string
-    department: string
-    title: string
-    clearance_level: string
-  }>
-  projects: Array<{
-    id: string
-    code: string
-    name: string
-    owner_department: string
-    status: string
-    risk_level: string
-  }>
+  google_connected: boolean
+  google_email?: string | null
+  accessible_resources: AccessibleResource[]
+  pending_incoming_shares: number
+  active_automations_count: number
   contained_tasks: Array<{
     id: string
     title: string
@@ -353,4 +529,11 @@ export interface WorkspaceData {
     containment_reason?: string | null
     created_at: string
   }>
+}
+
+export interface IncidentDetailBundle {
+  incident: Incident
+  actions: Record<string, AgentAction>
+  decisions: Record<string, SecurityDecision>
+  events: Record<string, TaskEvent>
 }

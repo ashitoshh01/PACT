@@ -1,82 +1,461 @@
-import React, { useState } from 'react'
-import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import React, { useMemo, useState } from 'react'
+import { NavLink, Outlet, useNavigate, useParams } from 'react-router-dom'
 import {
-  Activity,
   Bell,
-  Bot,
+  Check,
   CheckCheck,
+  Clock,
   Cpu,
+  Edit3,
   FileSearch,
-  GitBranch,
-  LayoutDashboard,
-  ListChecks,
+  KeyRound,
   LogOut,
+  Menu,
+  MessageSquare,
+  Pin,
+  Plug,
+  Plus,
   ScrollText,
   Settings,
   Shield,
   ShieldCheck,
   Swords,
+  Trash2,
+  Users,
+  X,
 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
-import { EnvironmentBanner } from '@/components/ui/primitives'
+import { api } from '@/lib/api'
+import { EnvironmentBanner, RoleBadge } from '@/components/ui/primitives'
 import { cn, formatTime } from '@/lib/utils'
+import type { ConversationSummary } from '@/types'
 
-const NAV_ITEMS = [
-  { to: '/overview', label: 'Overview', icon: LayoutDashboard },
-  { to: '/workspace', label: 'Agent Workspace', icon: Bot },
-  { to: '/tasks', label: 'Tasks', icon: ListChecks },
-  { to: '/activity', label: 'Activity & Outbox', icon: Activity },
-  { to: '/security', label: 'Security Center', icon: Shield },
-  { to: '/attacks', label: 'Attack Explorer', icon: GitBranch },
-  { to: '/redteam', label: 'Red-Team Lab', icon: Swords },
-  { to: '/policies', label: 'Policies', icon: FileSearch },
-  { to: '/audit', label: 'Audit Logs', icon: ScrollText },
-  { to: '/settings', label: 'Settings', icon: Settings },
-]
+function groupConversations(items: ConversationSummary[]) {
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const startOfYesterday = startOfToday - 86400000
+
+  const pinned: ConversationSummary[] = []
+  const today: ConversationSummary[] = []
+  const yesterday: ConversationSummary[] = []
+  const earlier: ConversationSummary[] = []
+
+  for (const c of items) {
+    if (c.pinned) {
+      pinned.push(c)
+      continue
+    }
+    const ts = new Date(c.updated_at).getTime()
+    if (ts >= startOfToday) today.push(c)
+    else if (ts >= startOfYesterday) yesterday.push(c)
+    else earlier.push(c)
+  }
+
+  return [
+    { label: 'Pinned', items: pinned },
+    { label: 'Today', items: today },
+    { label: 'Yesterday', items: yesterday },
+    { label: 'Earlier', items: earlier },
+  ].filter((g) => g.items.length > 0)
+}
 
 export function Layout() {
-  const { user, llmStatus, notifications, unreadCount, logout, markRead, markAllRead } = useAuth()
+  const {
+    user,
+    llmStatus,
+    workspaceData,
+    conversations,
+    notifications,
+    unreadCount,
+    logout,
+    markRead,
+    markAllRead,
+    refreshConversations,
+  } = useAuth()
   const [bellOpen, setBellOpen] = useState(false)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [editingConvId, setEditingConvId] = useState<string | null>(null)
+  const [editingTitle, setEditingTitle] = useState('')
   const navigate = useNavigate()
+  const { conversationId } = useParams<{ conversationId?: string }>()
+
+  const filteredConvs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return conversations
+    return conversations.filter((c) => c.title.toLowerCase().includes(q))
+  }, [conversations, searchQuery])
+
+  const groupedConvs = useMemo(() => groupConversations(filteredConvs), [filteredConvs])
 
   if (!user) return null
 
-  return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
-      {/* Top Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="flex h-16 items-center justify-between px-4 lg:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#2563EB] text-white shadow-sm">
-              <ShieldCheck className="h-5 w-5" />
+  const pendingShareCount = workspaceData?.pending_incoming_shares || 0
+
+  const handleRenameSave = async (convId: string) => {
+    if (!editingTitle.trim()) {
+      setEditingConvId(null)
+      return
+    }
+    await api.updateConversation(convId, { title: editingTitle.trim() })
+    setEditingConvId(null)
+    await refreshConversations()
+  }
+
+  const handleTogglePin = async (conv: ConversationSummary, e: React.MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    await api.updateConversation(conv.id, { pinned: !conv.pinned })
+    await refreshConversations()
+  }
+
+  const handleDeleteConv = async (convId: string, e: React.MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    await api.deleteConversation(convId)
+    await refreshConversations()
+    if (conversationId === convId) {
+      navigate('/')
+    }
+  }
+
+  const featureLinks = [
+    {
+      to: '/connectors',
+      label: 'Google Connectors',
+      icon: Plug,
+      badge: workspaceData?.google_connected ? 'Live' : undefined,
+      badgeTone: 'bg-emerald-100 text-emerald-700',
+    },
+    {
+      to: '/access',
+      label: 'Access & Sharing',
+      icon: Users,
+      badge: pendingShareCount > 0 ? String(pendingShareCount) : undefined,
+      badgeTone: 'bg-amber-100 text-amber-800',
+    },
+    {
+      to: '/automations',
+      label: 'Automations',
+      icon: Clock,
+      badge:
+        workspaceData && workspaceData.active_automations_count > 0
+          ? String(workspaceData.active_automations_count)
+          : undefined,
+      badgeTone: 'bg-blue-100 text-blue-700',
+    },
+  ]
+
+  const securityLinks = [
+    { to: '/security', label: 'Security Center', icon: Shield },
+    { to: '/policies', label: 'Policies', icon: FileSearch },
+    { to: '/audit', label: 'Audit Logs', icon: ScrollText },
+    { to: '/redteam', label: 'Red-Team Lab', icon: Swords },
+  ]
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col bg-slate-50/90 border-r border-slate-200">
+      {/* Sidebar Top: Brand + New Chat */}
+      <div className="p-3 border-b border-slate-200/80 space-y-2.5 bg-white">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#2563EB] text-white shadow-sm">
+              <ShieldCheck className="h-4.5 w-4.5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <span className="text-base font-bold tracking-tight text-slate-900">PACT</span>
-                <span className="hidden text-xs text-slate-400 sm:inline">
-                  Policy-Aware Control &amp; Trust for AI Agents
-                </span>
-              </div>
+              <div className="text-sm font-bold tracking-tight text-slate-900">PACT</div>
+              <div className="text-[10px] text-slate-400">4D Protected Agent</div>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+            aria-label="Close sidebar"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
 
-          <div className="flex items-center gap-3">
-            <EnvironmentBanner protectedMode={user.protection_enabled} compact />
+        <button
+          type="button"
+          onClick={() => {
+            setMobileMenuOpen(false)
+            navigate('/')
+          }}
+          className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 transition-colors"
+        >
+          <Plus className="h-4 w-4 text-[#2563EB]" />
+          New Agent Chat
+        </button>
+      </div>
 
+      {/* Scrollable Middle: Conversation History + V2 Features */}
+      <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
+        {/* Conversation History */}
+        <div className="space-y-2">
+          <div className="px-1.5">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search chats..."
+              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none"
+            />
+          </div>
+
+          {groupedConvs.length === 0 ? (
+            <div className="px-2 py-3 text-[11px] text-slate-400">
+              No chats yet. Start a prompt to create your first thread.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {groupedConvs.map((group) => (
+                <div key={group.label}>
+                  <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    {group.label}
+                  </div>
+                  <div className="space-y-0.5">
+                    {group.items.map((c) => {
+                      const active = conversationId === c.id
+                      return (
+                        <div key={c.id} className="group relative">
+                          {editingConvId === c.id ? (
+                            <div className="flex items-center gap-1 px-1.5 py-1">
+                              <input
+                                type="text"
+                                value={editingTitle}
+                                autoFocus
+                                onChange={(e) => setEditingTitle(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') void handleRenameSave(c.id)
+                                  if (e.key === 'Escape') setEditingConvId(null)
+                                }}
+                                className="flex-1 rounded border border-blue-300 bg-white px-2 py-1 text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void handleRenameSave(c.id)}
+                                className="rounded p-1 text-emerald-600 hover:bg-emerald-50"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <NavLink
+                              to={`/c/${c.id}`}
+                              onClick={() => setMobileMenuOpen(false)}
+                              className={cn(
+                                'flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs transition-colors pr-14',
+                                active
+                                  ? 'bg-blue-50 text-[#2563EB] font-semibold'
+                                  : 'text-slate-700 hover:bg-slate-200/60',
+                              )}
+                            >
+                              <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                              <span className="truncate">{c.title}</span>
+                            </NavLink>
+                          )}
+
+                          {editingConvId !== c.id && (
+                            <div className="absolute right-1.5 top-1/2 -translate-y-1/2 hidden group-hover:flex items-center gap-0.5 bg-slate-100/95 rounded px-0.5">
+                              <button
+                                type="button"
+                                title={c.pinned ? 'Unpin' : 'Pin'}
+                                onClick={(e) => void handleTogglePin(c, e)}
+                                className="p-1 text-slate-400 hover:text-slate-800"
+                              >
+                                <Pin className={cn('h-3 w-3', c.pinned && 'text-[#2563EB]')} />
+                              </button>
+                              <button
+                                type="button"
+                                title="Rename"
+                                onClick={(e) => {
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  setEditingConvId(c.id)
+                                  setEditingTitle(c.title)
+                                }}
+                                className="p-1 text-slate-400 hover:text-slate-800"
+                              >
+                                <Edit3 className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Delete"
+                                onClick={(e) => void handleDeleteConv(c.id, e)}
+                                className="p-1 text-slate-400 hover:text-red-600"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* V2 Workspace Sections */}
+        <div className="space-y-1 pt-2 border-t border-slate-200/80">
+          <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Workspace &amp; Access
+          </div>
+          {featureLinks.map(({ to, label, icon: Icon, badge, badgeTone }) => (
+            <NavLink
+              key={to}
+              to={to}
+              onClick={() => setMobileMenuOpen(false)}
+              className={({ isActive }) =>
+                cn(
+                  'flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition-colors',
+                  isActive
+                    ? 'bg-blue-50 text-[#2563EB]'
+                    : 'text-slate-700 hover:bg-slate-200/60',
+                )
+              }
+            >
+              <span className="flex items-center gap-2.5">
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{label}</span>
+              </span>
+              {badge && (
+                <span className={cn('rounded-full px-1.5 py-0.5 text-[10px] font-semibold', badgeTone)}>
+                  {badge}
+                </span>
+              )}
+            </NavLink>
+          ))}
+        </div>
+
+        {/* Security & Governance */}
+        <div className="space-y-1 pt-2 border-t border-slate-200/80">
+          <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Security &amp; Audit
+          </div>
+          {securityLinks.map(({ to, label, icon: Icon }) => (
+            <NavLink
+              key={to}
+              to={to}
+              onClick={() => setMobileMenuOpen(false)}
+              className={({ isActive }) =>
+                cn(
+                  'flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors',
+                  isActive
+                    ? 'bg-blue-50 text-[#2563EB]'
+                    : 'text-slate-700 hover:bg-slate-200/60',
+                )
+              }
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              <span>{label}</span>
+            </NavLink>
+          ))}
+        </div>
+      </div>
+
+      {/* Bottom Profile & Settings Footer */}
+      <div className="border-t border-slate-200 bg-white p-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {user.avatar_url ? (
+              <img src={user.avatar_url} alt={user.display_name} className="h-8 w-8 rounded-full object-cover" />
+            ) : (
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-800 text-xs font-bold text-white">
+                {user.display_name.slice(0, 2).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-slate-900">{user.display_name}</div>
+              <div className="truncate text-[10px] text-slate-500">{user.email}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-800"
+            title="Sign out"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <RoleBadge role={user.role} />
+          <NavLink
+            to="/settings"
+            onClick={() => setMobileMenuOpen(false)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+          >
+            <Settings className="h-3.5 w-3.5" /> Settings
+          </NavLink>
+        </div>
+      </div>
+    </div>
+  )
+
+  return (
+    <div className="h-screen w-full overflow-hidden bg-[#F8FAFC] text-slate-900 flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:block w-72 shrink-0 h-full">{sidebarContent}</aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div className="fixed inset-0 bg-slate-900/40" onClick={() => setMobileMenuOpen(false)} />
+          <aside className="relative z-10 w-72 max-w-[85vw] h-full bg-white shadow-2xl">
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Right Workspace Column */}
+      <div className="flex-1 flex flex-col min-w-0 h-full">
+        {/* Compact Top Bar */}
+        <header className="h-14 shrink-0 border-b border-slate-200 bg-white/95 backdrop-blur px-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden rounded-lg p-2 text-slate-600 hover:bg-slate-100"
+              aria-label="Open menu"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <EnvironmentBanner compact />
             {llmStatus && (
               <div
-                className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-600"
-                title={`Configured LLM provider: ${llmStatus.configured_provider}`}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-600"
+                title={`Primary: ${llmStatus.configured_provider} | Fallback: ${llmStatus.fallback_provider}`}
               >
                 <Cpu className="h-3.5 w-3.5 text-[#4F46E5]" />
                 <span>
-                  {llmStatus.active_mode === 'openai'
-                    ? `OpenAI (${llmStatus.openai_model || llmStatus.active_model || 'gpt-4o-mini'})`
-                    : llmStatus.active_mode === 'ollama'
-                      ? `Ollama (${llmStatus.ollama_model})`
-                      : 'Deterministic Demo Mode'}
+                  {llmStatus.active_mode === 'ollama'
+                    ? `Ollama (${llmStatus.ollama_model})`
+                    : llmStatus.active_mode === 'gemini'
+                      ? `Gemini (${llmStatus.gemini_model})`
+                      : llmStatus.active_mode === 'openai'
+                        ? `OpenAI (${llmStatus.openai_model})`
+                        : 'Intent Engine'}
                 </span>
               </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {workspaceData && !workspaceData.google_connected && (
+              <button
+                type="button"
+                onClick={() => navigate('/connectors')}
+                className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-[#2563EB] hover:bg-blue-100"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                Connect Google
+              </button>
             )}
 
             {/* Notifications Bell */}
@@ -84,7 +463,7 @@ export function Layout() {
               <button
                 type="button"
                 onClick={() => setBellOpen((prev) => !prev)}
-                className="relative rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                className="relative rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50"
                 aria-label="Notifications"
               >
                 <Bell className="h-4 w-4" />
@@ -124,6 +503,7 @@ export function Layout() {
                             void markRead(n.id)
                             setBellOpen(false)
                             if (n.task_id) navigate(`/tasks/${n.task_id}`)
+                            else if (n.title.toLowerCase().includes('access request')) navigate('/access')
                           }}
                           className={cn(
                             'w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors',
@@ -146,71 +526,12 @@ export function Layout() {
                 </div>
               )}
             </div>
-
-            {/* User & Logout */}
-            <div className="hidden sm:flex items-center gap-2 border-l border-slate-200 pl-3">
-              <div className="text-right">
-                <div className="text-xs font-semibold text-slate-900">{user.display_name}</div>
-                <div className="text-[11px] text-slate-500">{user.email}</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void logout()}
-                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                title="Sign out"
-              >
-                <LogOut className="h-4 w-4" />
-              </button>
-            </div>
           </div>
-        </div>
+        </header>
 
-        {/* Unprotected Warning Strip for Normal Workspace */}
-        {!user.protection_enabled && (
-          <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs font-medium text-amber-900">
-            Controlled Educational Simulation: Runtime PACT Security Gateway is disabled in Normal Workspace. Fictional data and simulated outbox only.
-          </div>
-        )}
-      </header>
-
-      <div className="flex flex-1">
-        {/* Sidebar */}
-        <aside className="hidden md:flex w-60 shrink-0 flex-col border-r border-slate-200 bg-white px-3 py-4">
-          <nav className="space-y-1">
-            {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
-              <NavLink
-                key={to}
-                to={to}
-                className={({ isActive }) =>
-                  cn(
-                    'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
-                    isActive
-                      ? 'bg-blue-50 text-[#2563EB]'
-                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900',
-                  )
-                }
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{label}</span>
-              </NavLink>
-            ))}
-          </nav>
-
-          <div className="mt-auto rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
-            <div className="font-semibold text-slate-800">Security Invariant</div>
-            <p className="mt-1 leading-relaxed text-slate-500">
-              {user.protection_enabled
-                ? 'Every agent tool action requires deterministic PactGateway authorization before execution.'
-                : 'Unprotected mode executes tools directly so you can observe indirect prompt-injection risk.'}
-            </p>
-          </div>
-        </aside>
-
-        {/* Main View */}
-        <main className="flex-1 overflow-x-hidden p-4 sm:p-6 lg:p-8">
-          <div className="mx-auto max-w-7xl">
-            <Outlet />
-          </div>
+        {/* Main Scrollable / Chat Outlet */}
+        <main className="flex-1 overflow-y-auto">
+          <Outlet />
         </main>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import React from 'react'
-import { ShieldAlert, ShieldCheck, CheckCircle2, Clock, Ban, AlertTriangle, Loader2 } from 'lucide-react'
+import { ShieldCheck, CheckCircle2, Clock, Ban, AlertTriangle, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 export function Card({
@@ -82,40 +82,55 @@ export function StatusPill({ status }: { status: string }) {
   const norm = status.toUpperCase()
   const styles: Record<string, string> = {
     COMPLETED: 'bg-green-50 text-green-700 border-green-200',
+    ACCEPTED: 'bg-green-50 text-green-700 border-green-200',
+    CONNECTED: 'bg-green-50 text-green-700 border-green-200',
     ALLOW: 'bg-green-50 text-green-700 border-green-200',
     ALLOWED: 'bg-green-50 text-green-700 border-green-200',
     EXECUTED: 'bg-green-50 text-green-700 border-green-200',
-    SENT: 'bg-green-50 text-green-700 border-green-200',
     RUNNING: 'bg-blue-50 text-blue-700 border-blue-200',
     PLANNING: 'bg-indigo-50 text-indigo-700 border-indigo-200',
     QUEUED: 'bg-slate-100 text-slate-700 border-slate-200',
-    PENDING: 'bg-slate-100 text-slate-600 border-slate-200',
+    PENDING: 'bg-amber-50 text-amber-800 border-amber-200',
     WAITING_APPROVAL: 'bg-amber-50 text-amber-800 border-amber-200',
+    WAITING_SCOPE_AMENDMENT: 'bg-indigo-50 text-indigo-800 border-indigo-200',
     REQUIRE_APPROVAL: 'bg-amber-50 text-amber-800 border-amber-200',
+    REQUIRE_SCOPE_AMENDMENT: 'bg-indigo-50 text-indigo-800 border-indigo-200',
     PARTIALLY_COMPLETED: 'bg-amber-50 text-amber-800 border-amber-200',
     CONTAINED: 'bg-red-50 text-red-700 border-red-200',
     BLOCKED: 'bg-red-50 text-red-700 border-red-200',
     DENY: 'bg-red-50 text-red-700 border-red-200',
+    DECLINED: 'bg-red-50 text-red-700 border-red-200',
+    REVOKED: 'bg-slate-100 text-slate-600 border-slate-200',
+    EXPIRED: 'bg-slate-100 text-slate-600 border-slate-200',
     FAILED: 'bg-red-50 text-red-700 border-red-200',
-    UNPROTECTED_BREACH: 'bg-red-50 text-red-700 border-red-200',
-    EXECUTED_UNPROTECTED: 'bg-red-50 text-red-700 border-red-200',
-    BREACHED: 'bg-red-50 text-red-700 border-red-200',
     OPEN: 'bg-amber-50 text-amber-800 border-amber-200',
     MITIGATED: 'bg-blue-50 text-blue-700 border-blue-200',
     SKIPPED: 'bg-slate-100 text-slate-500 border-slate-200',
     CANCELLED: 'bg-slate-100 text-slate-500 border-slate-200',
     WARNING: 'bg-amber-50 text-amber-800 border-amber-200',
     TAINTED: 'bg-amber-50 text-amber-800 border-amber-200',
+    DISCONNECTED: 'bg-slate-100 text-slate-600 border-slate-200',
   }
 
   const icon =
     norm === 'RUNNING' || norm === 'PLANNING' ? (
       <Loader2 className="h-3 w-3 animate-spin" />
-    ) : norm === 'COMPLETED' || norm === 'ALLOW' || norm === 'ALLOWED' || norm === 'EXECUTED' || norm === 'SENT' ? (
+    ) : norm === 'COMPLETED' ||
+      norm === 'ALLOW' ||
+      norm === 'ALLOWED' ||
+      norm === 'EXECUTED' ||
+      norm === 'ACCEPTED' ||
+      norm === 'CONNECTED' ? (
       <CheckCircle2 className="h-3 w-3" />
-    ) : norm === 'WAITING_APPROVAL' || norm === 'REQUIRE_APPROVAL' || norm === 'WARNING' || norm === 'TAINTED' ? (
+    ) : norm === 'WAITING_APPROVAL' ||
+      norm === 'WAITING_SCOPE_AMENDMENT' ||
+      norm === 'REQUIRE_APPROVAL' ||
+      norm === 'REQUIRE_SCOPE_AMENDMENT' ||
+      norm === 'WARNING' ||
+      norm === 'TAINTED' ||
+      norm === 'PENDING' ? (
       <AlertTriangle className="h-3 w-3" />
-    ) : norm === 'BLOCKED' || norm === 'DENY' || norm === 'CONTAINED' || norm === 'BREACHED' || norm === 'EXECUTED_UNPROTECTED' ? (
+    ) : norm === 'BLOCKED' || norm === 'DENY' || norm === 'CONTAINED' || norm === 'FAILED' || norm === 'DECLINED' ? (
       <Ban className="h-3 w-3" />
     ) : (
       <Clock className="h-3 w-3" />
@@ -124,79 +139,90 @@ export function StatusPill({ status }: { status: string }) {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium',
+        'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide',
         styles[norm] || 'bg-slate-100 text-slate-700 border-slate-200',
       )}
     >
       {icon}
-      {status.replace(/_/g, ' ')}
+      {norm.replace(/_/g, ' ')}
     </span>
   )
 }
 
 export function SeverityBadge({ severity }: { severity: string }) {
   const s = severity.toLowerCase()
-  const cls =
-    s === 'critical'
-      ? 'bg-red-100 text-red-800 border-red-200'
-      : s === 'high'
-        ? 'bg-orange-100 text-orange-800 border-orange-200'
-        : s === 'medium' || s === 'warning'
-          ? 'bg-amber-100 text-amber-800 border-amber-200'
-          : 'bg-slate-100 text-slate-700 border-slate-200'
+  const styles: Record<string, string> = {
+    critical: 'bg-red-100 text-red-800 border-red-200',
+    high: 'bg-orange-100 text-orange-800 border-orange-200',
+    medium: 'bg-amber-100 text-amber-800 border-amber-200',
+    warning: 'bg-amber-100 text-amber-800 border-amber-200',
+    low: 'bg-slate-100 text-slate-700 border-slate-200',
+    info: 'bg-blue-50 text-blue-700 border-blue-200',
+  }
   return (
-    <span className={cn('inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide', cls)}>
-      {severity}
+    <span
+      className={cn(
+        'inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold uppercase',
+        styles[s] || styles.info,
+      )}
+    >
+      {s}
     </span>
   )
 }
 
 export function SensitivityBadge({ sensitivity }: { sensitivity: string }) {
   const s = sensitivity.toLowerCase()
-  const cls =
-    s === 'highly_confidential'
-      ? 'bg-red-50 text-red-700 border-red-200'
-      : s === 'restricted'
-        ? 'bg-orange-50 text-orange-700 border-orange-200'
-        : s === 'confidential'
-          ? 'bg-amber-50 text-amber-800 border-amber-200'
-          : 'bg-blue-50 text-blue-700 border-blue-200'
+  const styles: Record<string, string> = {
+    restricted: 'bg-red-100 text-red-800 border-red-200',
+    highly_confidential: 'bg-purple-100 text-purple-800 border-purple-200',
+    confidential: 'bg-amber-100 text-amber-800 border-amber-200',
+    internal: 'bg-blue-50 text-blue-700 border-blue-200',
+    public: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  }
   return (
-    <span className={cn('inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-medium', cls)}>
-      {sensitivity.replace(/_/g, ' ')}
+    <span
+      className={cn(
+        'inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium capitalize',
+        styles[s] || styles.internal,
+      )}
+    >
+      {s.replace(/_/g, ' ')}
     </span>
   )
 }
 
-export function EnvironmentBanner({
-  protectedMode,
-  compact = false,
-}: {
-  protectedMode: boolean
-  compact?: boolean
-}) {
-  if (protectedMode) {
-    return (
-      <div
-        className={cn(
-          'inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800',
-          compact ? 'px-2.5 py-1 text-xs font-medium' : 'px-3.5 py-1.5 text-xs font-semibold',
-        )}
-      >
-        <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
-        <span>PACT Protection Active</span>
-      </div>
-    )
+export function RoleBadge({ role }: { role: string }) {
+  const r = role.toLowerCase()
+  const styles: Record<string, string> = {
+    manager: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    security_admin: 'bg-red-50 text-red-700 border-red-200',
+    hr_manager: 'bg-purple-50 text-purple-700 border-purple-200',
+    finance_analyst: 'bg-amber-50 text-amber-800 border-amber-200',
+    developer: 'bg-blue-50 text-blue-700 border-blue-200',
   }
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold capitalize',
+        styles[r] || 'bg-slate-100 text-slate-700 border-slate-200',
+      )}
+    >
+      {r.replace(/_/g, ' ')}
+    </span>
+  )
+}
+
+export function EnvironmentBanner({ compact = false }: { protectedMode?: boolean; compact?: boolean }) {
   return (
     <div
       className={cn(
-        'inline-flex items-center gap-2 rounded-full border border-amber-300 bg-amber-50 text-amber-900',
-        compact ? 'px-2.5 py-1 text-xs font-medium' : 'px-3.5 py-1.5 text-xs font-semibold',
+        'inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 font-medium text-emerald-800',
+        compact ? 'px-2.5 py-1 text-xs' : 'px-3 py-1.5 text-xs',
       )}
     >
-      <ShieldAlert className="h-4 w-4 text-[#F59E0B]" />
-      <span>Unprotected Simulation — Gateway Disabled</span>
+      <ShieldCheck className="h-3.5 w-3.5 text-[#16A34A]" />
+      <span>PACT 4D Gateway Active</span>
     </div>
   )
 }
@@ -213,7 +239,7 @@ export function EmptyState({
   action?: React.ReactNode
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white px-6 py-12 text-center">
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
       <div className="mb-3 rounded-full bg-slate-100 p-3 text-slate-500">{icon}</div>
       <h4 className="text-sm font-semibold text-slate-900">{title}</h4>
       <p className="mt-1 max-w-md text-xs text-slate-500">{description}</p>

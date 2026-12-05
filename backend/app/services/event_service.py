@@ -149,7 +149,7 @@ async def stream_task_events(
     """Replay historical events after last_event_id and then yield live SSE events."""
     from app.models.task import Task
 
-    terminal_statuses = {"COMPLETED", "PARTIALLY_COMPLETED", "FAILED", "CANCELLED"}
+    terminal_statuses = {"COMPLETED", "PARTIALLY_COMPLETED", "FAILED", "CANCELLED", "CONTAINED"}
     queue = broadcaster.subscribe_task(task_id)
     seen_ids: set[str] = set()
     is_terminal = False

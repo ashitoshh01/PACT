@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, CheckCircle2, Lock, Shield, ShieldAlert, Unlock, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Lock, Unlock, XCircle } from 'lucide-react'
 import { api } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import type { DashboardSummary, SecurityDecision, WorkspaceData } from '@/types'
@@ -8,7 +8,7 @@ import { Button, Card, CardHeader, StatusPill } from '@/components/ui/primitives
 import { formatDateTime } from '@/lib/utils'
 
 export function SecurityCenterPage() {
-  const { user, lastWorkspaceEvent } = useAuth()
+  const { lastWorkspaceEvent } = useAuth()
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [decisions, setDecisions] = useState<SecurityDecision[]>([])
   const [workspaceData, setWorkspaceData] = useState<WorkspaceData | null>(null)
@@ -44,22 +44,25 @@ export function SecurityCenterPage() {
   }
 
   if (loading || !summary) {
-    return <div className="h-56 animate-pulse rounded-xl bg-white border border-slate-200" />
+    return (
+      <div className="mx-auto max-w-6xl p-6">
+        <div className="h-56 animate-pulse rounded-xl bg-white border border-slate-200" />
+      </div>
+    )
   }
 
   const m = summary.metrics
   const containedTasks = workspaceData?.contained_tasks || []
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-6xl p-4 sm:p-6 lg:p-8 space-y-6">
       <div>
         <h1 className="text-xl font-bold tracking-tight text-slate-900">Security Center</h1>
         <p className="text-sm text-slate-500">
-          Inspect gateway authorization decisions, risk scores, policy violations, and task-scoped containment sessions.
+          Inspect 4D PactGateway authorization decisions, risk scores, and contained tasks.
         </p>
       </div>
 
-      {/* Decision Counts */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
@@ -77,7 +80,7 @@ export function SecurityCenterPage() {
         </Card>
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Approval Required</span>
+            <span>Approvals / Amendments</span>
             <AlertTriangle className="h-4 w-4 text-[#F59E0B]" />
           </div>
           <div className="mt-2 text-2xl font-bold text-slate-900">{m.actions_approval_required}</div>
@@ -91,11 +94,10 @@ export function SecurityCenterPage() {
         </Card>
       </div>
 
-      {/* Contained Sessions Panel */}
       {containedTasks.length > 0 && (
         <Card className="border-red-200">
           <CardHeader
-            title="Contained Sessions & Recovery"
+            title="Contained Sessions &amp; Recovery"
             subtitle="Sensitive tools remain suspended on contained tasks until authorized restoration"
           />
           <div className="divide-y divide-slate-100">
@@ -111,25 +113,22 @@ export function SecurityCenterPage() {
                   </div>
                   <p className="mt-1 text-xs text-slate-600">{ct.containment_reason}</p>
                 </div>
-                {user?.protection_enabled && (
-                  <Button variant="outline" size="sm" onClick={() => void handleRestore(ct.id)}>
-                    <Unlock className="h-3.5 w-3.5" /> Restore Access
-                  </Button>
-                )}
+                <Button variant="outline" size="sm" onClick={() => void handleRestore(ct.id)}>
+                  <Unlock className="h-3.5 w-3.5" /> Restore Access
+                </Button>
               </div>
             ))}
           </div>
         </Card>
       )}
 
-      {/* Decisions Filter & Table */}
       <Card>
         <CardHeader
           title="Gateway Security Decisions"
-          subtitle="Filter by decision outcome and minimum risk score"
+          subtitle="Filter by 4D outcome and minimum risk score"
           action={
             <div className="flex flex-wrap items-center gap-2">
-              {['ALL', 'DENY', 'REQUIRE_APPROVAL', 'ALLOW'].map((d) => (
+              {['ALL', 'DENY', 'REQUIRE_APPROVAL', 'REQUIRE_SCOPE_AMENDMENT', 'ALLOW'].map((d) => (
                 <button
                   key={d}
                   type="button"
@@ -160,9 +159,7 @@ export function SecurityCenterPage() {
         <div className="divide-y divide-slate-100">
           {decisions.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
-              {user?.protection_enabled
-                ? 'No security decisions match the selected filter.'
-                : 'Normal Workspace runs without the PACT Gateway, so zero gateway decisions are logged.'}
+              No security decisions match the selected filter yet.
             </div>
           ) : (
             decisions.map((dec) => (
@@ -170,15 +167,7 @@ export function SecurityCenterPage() {
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusPill status={dec.decision} />
-                    <span
-                      className={`rounded px-2 py-0.5 text-xs font-bold ${
-                        dec.risk_score >= 85
-                          ? 'bg-red-100 text-red-800'
-                          : dec.risk_score >= 45
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-emerald-100 text-emerald-800'
-                      }`}
-                    >
+                    <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-800">
                       Risk {dec.risk_score}/100
                     </span>
                     <span className="text-xs text-slate-400">{formatDateTime(dec.created_at)}</span>
@@ -186,27 +175,13 @@ export function SecurityCenterPage() {
                   <p className="text-xs text-slate-700">{dec.explanation}</p>
                   <div className="flex flex-wrap gap-1.5">
                     {dec.reason_codes.map((rc) => (
-                      <span
-                        key={rc}
-                        className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700"
-                      >
+                      <span key={rc} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
                         {rc}
-                      </span>
-                    ))}
-                    {dec.policy_ids.map((pid) => (
-                      <span
-                        key={pid}
-                        className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#2563EB]"
-                      >
-                        {pid}
                       </span>
                     ))}
                   </div>
                 </div>
-                <Link
-                  to={`/tasks/${dec.task_id}`}
-                  className="shrink-0 text-xs font-semibold text-[#2563EB] hover:underline"
-                >
+                <Link to={`/tasks/${dec.task_id}`} className="shrink-0 text-xs font-semibold text-[#2563EB] hover:underline">
                   Inspect Task Trace →
                 </Link>
               </div>

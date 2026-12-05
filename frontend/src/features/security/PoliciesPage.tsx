@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Edit3, FileSearch, Save, ShieldCheck, X } from 'lucide-react'
+import { Edit3, Save, ShieldCheck, X } from 'lucide-react'
 import { api } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import type { Policy } from '@/types'
-import { Button, Card, CardHeader, StatusPill } from '@/components/ui/primitives'
+import { Button, Card, StatusPill } from '@/components/ui/primitives'
 
 export function PoliciesPage() {
   const { user } = useAuth()
@@ -12,6 +12,8 @@ export function PoliciesPage() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draftDescription, setDraftDescription] = useState('')
   const [error, setError] = useState<string | null>(null)
+
+  const canEdit = user?.role === 'manager' || user?.role === 'security_admin'
 
   const load = useCallback(async () => {
     try {
@@ -48,21 +50,25 @@ export function PoliciesPage() {
   }
 
   if (loading) {
-    return <div className="h-56 animate-pulse rounded-xl bg-white border border-slate-200" />
+    return (
+      <div className="mx-auto max-w-5xl p-6">
+        <div className="h-56 animate-pulse rounded-xl bg-white border border-slate-200" />
+      </div>
+    )
   }
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-5xl p-4 sm:p-6 lg:p-8 space-y-6">
       <div>
-        <h1 className="text-xl font-bold tracking-tight text-slate-900">Security Policies</h1>
+        <h1 className="text-xl font-bold tracking-tight text-slate-900">PACT 4D Policies</h1>
         <p className="text-sm text-slate-500">
-          Deterministic rules evaluated in strict priority order by the PACT Runtime Gateway.
+          Deterministic security rules evaluated in strict priority order outside the AI model.
         </p>
       </div>
 
-      {!user?.protection_enabled && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-          Viewing seeded reference policies in read-only mode. Sign in to PACT Protected Workspace to toggle or edit active rules.
+      {!canEdit && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+          Viewing active rules in read-only mode. Managers and Security Admins can toggle or edit policy rules.
         </div>
       )}
 
@@ -109,19 +115,13 @@ export function PoliciesPage() {
                 )}
 
                 <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 pt-1">
-                  <span>
-                    Scope: <strong className="text-slate-700">{pol.scope}</strong>
-                  </span>
-                  <span>
-                    Action: <strong className="font-mono text-slate-700">{pol.action}</strong>
-                  </span>
-                  <span>
-                    Resource: <strong className="font-mono text-slate-700">{pol.resource_pattern}</strong>
-                  </span>
+                  <span>Scope: <strong className="text-slate-700">{pol.scope}</strong></span>
+                  <span>Action: <strong className="font-mono text-slate-700">{pol.action}</strong></span>
+                  <span>Resource: <strong className="font-mono text-slate-700">{pol.resource_pattern}</strong></span>
                 </div>
               </div>
 
-              {user?.protection_enabled && (
+              {canEdit && (
                 <div className="flex items-center gap-2 shrink-0">
                   <Button
                     size="sm"
@@ -135,10 +135,10 @@ export function PoliciesPage() {
                   </Button>
                   <Button
                     size="sm"
-                    variant={pol.enabled ? 'success' : 'outline'}
+                    variant={pol.enabled ? 'outline' : 'primary'}
                     onClick={() => void togglePolicy(pol)}
                   >
-                    {pol.enabled ? 'Enabled' : 'Disabled'}
+                    {pol.enabled ? 'Disable' : 'Enable'}
                   </Button>
                 </div>
               )}

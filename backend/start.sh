@@ -4,7 +4,7 @@ set -eu
 echo "[PACT] Running database migrations..."
 alembic upgrade head
 
-echo "[PACT] Seeding demo workspace (idempotent)..."
+echo "[PACT] Syncing PACT V2 system definitions..."
 python -m app.seed.seed_data
 
 PORT_TO_BIND="${PORT:-8000}"

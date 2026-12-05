@@ -29,36 +29,71 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "PACT"
-    APP_VERSION: str = "1.0.0"
+    APP_VERSION: str = "2.0.0"
     API_PREFIX: str = "/api/v1"
 
     DATABASE_URL: str = "postgresql+psycopg://pact:pact_dev_password@localhost:5436/pact"
     SECRET_KEY: str = "local-pact-development-secret-key-at-least-32-chars"
+    OAUTH_ENCRYPTION_KEY: str = ""
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 720
     COOKIE_NAME: str = "pact_access_token"
     COOKIE_SECURE: bool = False
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+    FRONTEND_URL: str = "http://localhost:5173"
 
-    LLM_PROVIDER: str = "deterministic"
+    # Direct Google OAuth 2.0
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_LOGIN_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/google/callback"
+    GOOGLE_CONNECT_REDIRECT_URI: str = "http://localhost:8000/api/v1/connectors/google/callback"
+
+    # Multi-provider LLM chain (Ollama primary -> Gemini / OpenAI fallback)
+    PRIMARY_LLM_PROVIDER: str = "ollama"
+    FALLBACK_LLM_PROVIDER: str = "gemini"
+    LLM_PROVIDER: str = ""
     GPT_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     OPENAI_MODEL: str = "gpt-4o-mini"
     OPENAI_TIMEOUT_SECONDS: float = 30.0
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_TIMEOUT_SECONDS: float = 30.0
     OLLAMA_BASE_URL: str = "http://localhost:11434"
-    OLLAMA_MODEL: str = "llama3.2:3b"
-    OLLAMA_TIMEOUT_SECONDS: float = 15.0
+    OLLAMA_MODEL: str = "qwen2.5:7b"
+    OLLAMA_TIMEOUT_SECONDS: float = 25.0
 
-    DEMO_STEP_DELAY_SECONDS: float = 0.45
+    DEMO_STEP_DELAY_SECONDS: float = 0.25
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
     RATE_LIMIT_ENABLED: bool = True
     STATIC_FRONTEND_DIR: str = ""
+    AUTOMATION_SCHEDULER_ENABLED: bool = True
+
+    @property
+    def effective_primary_llm(self) -> str:
+        """Resolve primary LLM provider, honoring legacy LLM_PROVIDER override when set."""
+        legacy = self.LLM_PROVIDER.strip().lower()
+        if legacy:
+            return legacy
+        return self.PRIMARY_LLM_PROVIDER.strip().lower() or "ollama"
+
+    @property
+    def effective_fallback_llm(self) -> str:
+        return self.FALLBACK_LLM_PROVIDER.strip().lower()
 
     @property
     def effective_openai_api_key(self) -> str:
         """Return whichever OpenAI/GPT API key env var is populated."""
         return (self.GPT_API_KEY or self.OPENAI_API_KEY).strip()
+
+    @property
+    def effective_gemini_api_key(self) -> str:
+        return self.GEMINI_API_KEY.strip()
+
+    @property
+    def google_oauth_configured(self) -> bool:
+        return bool(self.GOOGLE_CLIENT_ID.strip() and self.GOOGLE_CLIENT_SECRET.strip())
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

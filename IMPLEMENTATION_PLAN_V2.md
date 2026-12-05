@@ -37,6 +37,8 @@ V2: Independent Ecosystem (Direct Google OAuth + Typed Automations + Ollama-Firs
 | **Primary AI Engine** | **Self-hosted Ollama SLM** (`OllamaProvider` primary; start with schema-constrained `qwen2.5:7b` / `llama3.1:8b`, then QLoRA fine-tune on PACT traces) | Zero mandatory API key dependency for day-to-day tasks, full data privacy, deterministic JSON output validation |
 | **Fallback AI Engine** | **Gemini API (`GeminiProvider`) and/or OpenAI API (`OpenAIProvider`)** + Deterministic Workflow Engine | Automatic failover when Ollama is unreachable, CPU-throttled, or returns invalid JSON; zero-LLM execution for saved deterministic automations |
 | **Authorization Model** | **4D Deterministic Engine (`RBAC Role Ceiling ∩ ReBAC Sharing Graph ∩ Immutable Intent Contract ∩ Step Provenance & Behavior`)** outside any ML/AI model | Eliminates false blocks on legitimate role work while preventing over-sharing mistakes, unauthorized cross-account access, argument tampering, and indirect prompt injections |
+| **Enforcement & Zero-Seed Policy** | **100% PACT-Enforced Accounts & Zero Hardcoded Data** (retire V1 `normal` unprotected mode and all seeded demo accounts/docs/presets) | Every user operates under real `PactGateway` protection with real PostgreSQL records and real Google Workspace data |
+| **UI/UX Paradigm** | **ChatGPT-Style Conversational Agent + Sidebar** (same UI for Managers and all roles; email-based resource share + recipient acceptance handshake) | Familiar conversational experience with persisted thread history, inline approvals, expandable 4D receipts, and zero SaaS dashboard clutter |
 | **Token & Approval Hardening** | **Argument-hashed, expiring, single-use `AuthorizedExecutionToken` + cryptographically bound human approvals** | Closes TOCTOU, replay, and post-approval argument/recipient tampering gaps on real Gmail/Sheets calls |
 | **Core Security Invariant** | **The LLM is never the authorization authority** | Carried strictly from V1: every real Google API call still requires a server-minted `AuthorizedExecutionToken` from `PactGateway` |
 
@@ -271,35 +273,41 @@ Add Alembic migration `0002_v2_ecosystem_oauth_rebac_automations.py` extending t
    - Add `auth_provider` (`local` | `google`, default `local`)
    - Add `google_sub` (`String(128)`, unique, nullable)
    - Add `avatar_url` (`String(512)`, nullable)
+   - Add `role_confirmed` (`Boolean`, default `True`)
    - Make `password_hash` nullable (for pure Google OAuth users)
-   - Expand `role` to standardized RBAC roles (`manager`, `developer`, `finance_analyst`, `hr_manager`, `security_admin`, `employee`)
+   - Expand `role` to standardized RBAC roles (`manager`, `developer`, `finance_analyst`, `hr_manager`, `security_admin`) selected during registration / onboarding
 2. **`tasks` & `task_steps` (`backend/app/models/task.py`)**
-   - `tasks`: add `automation_id` (FK nullable), `run_mode` (`live_google` | `sandbox_demo`), `intent_contract_json` (JSON — frozen `TaskIntentContract`), `contract_amendments_json` (JSON — audited user scope expansions)
+   - `tasks`: add `conversation_id` (FK `conversations.id` nullable), `automation_id` (FK nullable), `run_mode` (`live_google` | `sandbox_test`), `intent_contract_json` (JSON — frozen `TaskIntentContract`), `contract_amendments_json` (JSON — audited user scope expansions)
    - `task_steps`: add `input_bindings` (JSON mapping expressions like `{"rows": "{{step_2.output.rows}}"}`), `output_json` (JSON replacing placeholder strings), `connector_name` (`String(64)`)
 3. **`agent_actions` & `security_decisions` (`backend/app/models/task.py` & `security.py`)**
    - `agent_actions`: add `arguments_hash` (`String(64)`), `token_consumed_at` (`DateTime`, nullable — atomic replay prevention)
    - `security_decisions`: add `policy_version` (`String(32)`), `arguments_hash` (`String(64)`), `approval_expires_at` (`DateTime`, nullable), `decision_receipt_json` (JSON — structured 4D breakdown for UI)
 
 ### 7.2 New Tables
-1. **`oauth_connections`**
+1. **`conversations` & `messages`** *(ChatGPT-style thread persistence)*
+   - `conversations`: `id`, `user_id` (FK `users.id`), `title`, `is_archived`, `pinned`, `created_at`, `updated_at`.
+   - `messages`: `id`, `conversation_id` (FK `conversations.id`), `user_id` (FK `users.id`), `role` (`user` | `assistant` | `system`), `content` (Text), `task_id` (FK `tasks.id` nullable), `artifacts_json` (JSON), `created_at`.
+2. **`oauth_connections`**
    - `id`, `user_id` (FK `users.id`), `provider` (`google`), `provider_email`, `encrypted_access_token` (Text), `encrypted_refresh_token` (Text), `token_expires_at`, `granted_scopes` (JSON), `status` (`CONNECTED` | `EXPIRED` | `REVOKED`), `created_at`, `updated_at`.
-2. **`roles`**
-   - `role_id`, `display_name`, `max_sensitivity`, `allowed_tools` (JSON), `allow_external_email`, `can_manage_rebac`.
-3. **`teams` & `team_memberships`**
+3. **`roles`**
+   - `role_id`, `display_name`, `description`, `max_sensitivity`, `allowed_tools` (JSON), `allow_external_email`, `can_manage_rebac`.
+4. **`teams` & `team_memberships`**
    - `teams`: `id`, `name`, `department`, `manager_user_id`.
    - `team_memberships`: `id`, `team_id`, `user_id`, `team_role` (`lead` | `member`).
-4. **`resource_registry`**
-   - `id`, `external_id` (Google File ID / Mailbox address), `resource_type` (`google_doc` | `google_sheet` | `drive_folder` | `mailbox` | `automation`), `title`, `owner_user_id`, `sensitivity` (`public` | `internal` | `confidential` | `highly_confidential` | `restricted`), `external_untrusted_source` (bool), `metadata_json`, `created_at`.
-5. **`rebac_tuples`**
-   - `id`, `subject_type` (`user` | `team`), `subject_id`, `relation` (`owner` | `editor` | `viewer` | `manager_of` | `delegate_reader`), `object_type`, `object_id`, `granted_by_user_id`, `expires_at` (nullable), `created_at`.
+5. **`resource_registry`**
+   - `id`, `external_id` (Google File ID / Mailbox address), `resource_type` (`google_doc` | `google_sheet` | `drive_folder` | `mailbox` | `automation`), `title`, `owner_user_id`, `sensitivity` (`public` | `internal` | `confidential` | `highly_confidential` | `restricted`), `external_untrusted_source` (bool), `web_view_link`, `metadata_json`, `created_at`, `updated_at`.
+6. **`access_share_requests`** *(Email-based Manager Grant → Recipient Acceptance Handshake)*
+   - `id`, `resource_id` (FK `resource_registry.id`), `granted_by_user_id` (FK `users.id`), `target_email` (indexed), `target_user_id` (FK `users.id` nullable), `relation` (`viewer` | `editor`), `status` (`PENDING` | `ACCEPTED` | `DECLINED` | `REVOKED` | `EXPIRED`), `note`, `expires_at`, `responded_at`, `created_at`.
+7. **`rebac_tuples`**
+   - `id`, `subject_type` (`user` | `team`), `subject_id`, `relation` (`owner` | `editor` | `viewer` | `manager_of` | `delegate_reader`), `object_type`, `object_id`, `granted_by_user_id`, `share_request_id` (FK `access_share_requests.id` nullable), `expires_at` (nullable), `created_at`.
    - Composite unique index on `(subject_type, subject_id, relation, object_type, object_id)`.
-6. **`data_provenance_records`**
+8. **`data_provenance_records`**
    - `id` (`data_id`), `task_id` (FK `tasks.id`), `step_id` (FK `task_steps.id`), `source_type`, `source_id`, `trust_label`, `classification`, `parent_data_ids` (JSON), `created_at`.
-7. **`automations` & `automation_runs`**
-   - `automations`: `id`, `owner_user_id`, `name`, `description`, `trigger_type` (`manual` | `cron`), `cron_expression`, `enabled`, `steps_template` (JSON typed DAG), `intent_contract_template` (JSON), `required_connectors` (JSON), `last_run_at`, `created_at`.
+9. **`automations` & `automation_runs`**
+   - `automations`: `id`, `owner_user_id`, `name`, `description`, `prompt_template`, `trigger_type` (`manual` | `cron`), `cron_expression`, `enabled`, `steps_template` (JSON typed DAG), `intent_contract_template` (JSON), `required_connectors` (JSON), `last_run_at`, `created_at`, `updated_at`.
    - `automation_runs`: `id`, `automation_id`, `task_id` (FK `tasks.id`), `triggered_by`, `status`, `created_at`.
-8. **`training_traces`** *(for fine-tuning Ollama later)*
-   - `id`, `task_id`, `trace_type` (`plan_generation` | `structured_extraction`), `user_role`, `input_prompt_redacted`, `output_json`, `provider_used`, `validated_success` (bool), `user_accepted` (bool), `created_at`.
+10. **`training_traces`** *(for fine-tuning Ollama later)*
+    - `id`, `task_id`, `trace_type` (`plan_generation` | `structured_extraction`), `user_role`, `input_prompt_redacted`, `output_json`, `provider_used`, `validated_success` (bool), `user_accepted` (bool), `created_at`.
 
 ---
 
@@ -355,20 +363,20 @@ In `backend/app/security/policy_engine.py`, replace V1's keyword-guessing rules 
 
 ---
 
-## 10. Frontend UI & Navigation Upgrades (`frontend/src/`)
+## 10. Frontend UI & Navigation Architecture (`frontend/src/`)
 
-Extend the existing light-theme React + Tailwind + Lucide + React Flow shell (`frontend/src/components/Layout.tsx`, `frontend/src/App.tsx`):
+ChatGPT-style conversational layout (`frontend/src/components/Layout.tsx`, `frontend/src/App.tsx`) with zero hardcoded/seeded demo data and full PACT enforcement on every account:
 
 | Route | Status | Purpose & Key Components |
 |---|---|---|
-| `/login` | Updated | Keep demo login + add **"Continue with Google"** OAuth button |
-| `/overview` | Updated | Role badge (Manager / Developer), Google Workspace connection health card, active automations count, security blocks |
-| `/connectors` | **New** | **Integrations Hub**: One-click **Connect Google Workspace** (Drive, Docs, Sheets, Gmail scopes), token expiry & reconnect status, disconnect/revoke button |
-| `/automations` | **New** | **Automations Studio**: Create/edit reusable workflows, templates (*"Company Emails → Intent Sheet → Me"*, *"Weekly Doc → Tracker Sheet → Team Email"*), step output mapping UI, Manual/Cron trigger controls, Run Now |
-| `/access` | **New** | **RBAC & ReBAC Access Control**: View role capabilities, manage Teams, share Docs/Sheets/Mailboxes with teammates (`viewer`/`editor`, optional expiration), inspect visual permission path tester (*"Can Developer Bob edit Sheet X?"*) |
-| `/workspace` | Updated | Role-scoped Agent Workspace: shows active Role Agent, reachable ReBAC resources picker, live LLM engine indicator (`Ollama` / `Gemini Fallback` / `OpenAI Fallback`), natural-language prompt launcher |
-| `/tasks/:taskId` | Updated | Shows frozen `TaskIntentContract` + Scope Amendment prompt (when needed), typed JSON step outputs & **Provenance lineage tags**, clickable Google Doc/Sheet URLs, and structured **"Why Allowed / Why Blocked?" Decision Receipt** card (Intent + RBAC + ReBAC Path + Provenance + Behavior) |
-| `/security`, `/attacks`, `/redteam`, `/audit`, `/settings` | Preserved + Upgraded | Add LLM Primary/Fallback settings & test in `/settings`, expand `/redteam` to 10–12 practical V2 scenarios, show provenance & ReBAC paths in `/attacks` and `/audit` |
+| `/login` | Rebuilt | Clean Sign In / Create Account with **Role Selection** (`manager`, `developer`, `finance_analyst`, `hr_manager`, `security_admin`) and **"Continue with Google"** OAuth (zero demo credential cards) |
+| `/onboarding` | **New** | One-step role confirmation for first-time Google OAuth users |
+| `/` & `/c/:conversationId` | Rebuilt (Main Page) | **ChatGPT-Style Conversational Agent Workspace**: Left sidebar with New Chat, persisted Conversation History, and V2 feature links; Center chat stream with natural-language prompt bar, live SSE step cards, inline Approval & Scope Amendment cards, clickable Google Doc/Sheet artifacts, and expandable **4D Decision Receipt & Attack/Lineage Graph** drawer |
+| `/connectors` | **New** | **Google Workspace Connectors**: One-click **Connect Google Workspace** (Drive, Docs, Sheets, Gmail scopes), token expiry & reconnect status, disconnect/revoke, and real Google Drive resource sync into `resource_registry` |
+| `/access` | **New** | **Access, Teams & Sharing Handshake**: Same UI for Managers and teammates; Managers/owners share resources via **user email** (`viewer`/`editor`, optional expiry) creating `PENDING` requests; recipients **Accept / Decline** requests to activate agent-only ReBAC access; visual permission path tester & team manager |
+| `/automations` | **New** | **Automations Studio**: Create/edit real reusable workflows from natural-language prompts or typed step templates, Manual/Cron trigger controls, Run Now, execution history |
+| `/security`, `/audit`, `/policies`, `/redteam` | Upgraded in Sidebar | Grouped Security & Governance sections: 4D Gateway Decisions, Contained Session recovery, Append-only Audit Logs + CSV/JSON export, Policy controls, and expanded V2 Red-Team security self-test suite |
+| `/settings` | Rebuilt | User profile & role summary, LLM Primary/Fallback configuration (`Ollama` → `Gemini` / `OpenAI`) & live connectivity check (zero seeded demo fixtures) |
 
 ---
 

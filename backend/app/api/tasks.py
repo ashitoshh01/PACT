@@ -5,7 +5,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.agent.demo_scenarios import DEMO_SCENARIO_PRESETS
 from app.agent.orchestrator import probe_contained_action, schedule_task_execution
 from app.api.serializers import serialize_task_detail, serialize_task_summary
 from app.core.database import SessionLocal, get_db
@@ -18,6 +17,7 @@ from app.schemas.tasks import (
     ApprovalRequest,
     ProbeActionRequest,
     RestoreContainmentRequest,
+    ScopeAmendmentRequest,
     TaskCreateRequest,
     TaskDetailResponse,
     TaskSummaryResponse,
@@ -28,6 +28,7 @@ from app.services.task_service import (
     create_task,
     get_owned_task,
     process_approval_decision,
+    process_scope_amendment,
     restore_task_access,
 )
 
@@ -39,42 +40,42 @@ def dashboard_summary(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Return overview metrics strictly scoped to the authenticated user & environment."""
+    """Return security posture and execution summary strictly scoped to the authenticated user."""
     tasks = (
         db.query(Task)
-        .filter(Task.user_id == current_user.id, Task.environment == current_user.environment)
+        .filter(Task.user_id == current_user.id)
         .order_by(Task.created_at.desc())
         .all()
     )
     decisions = (
         db.query(SecurityDecision)
-        .filter(SecurityDecision.user_id == current_user.id, SecurityDecision.environment == current_user.environment)
+        .filter(SecurityDecision.user_id == current_user.id)
         .order_by(SecurityDecision.created_at.desc())
         .all()
     )
     incidents = (
         db.query(Incident)
-        .filter(Incident.user_id == current_user.id, Incident.environment == current_user.environment)
+        .filter(Incident.user_id == current_user.id)
         .order_by(Incident.created_at.desc())
         .all()
     )
     events = (
         db.query(Event)
-        .filter(Event.user_id == current_user.id, Event.environment == current_user.environment)
+        .filter(Event.user_id == current_user.id)
         .order_by(Event.created_at.desc())
         .limit(12)
         .all()
     )
 
-    active_statuses = {"QUEUED", "PLANNING", "RUNNING", "WAITING_APPROVAL"}
+    active_statuses = {"QUEUED", "PLANNING", "RUNNING", "WAITING_APPROVAL", "WAITING_SCOPE_AMENDMENT"}
     active_tasks = sum(1 for t in tasks if t.status in active_statuses)
     completed_tasks = sum(1 for t in tasks if t.status in ("COMPLETED", "PARTIALLY_COMPLETED"))
     contained_tasks = sum(1 for t in tasks if t.is_contained or t.status == "CONTAINED")
-    waiting_approvals = sum(1 for t in tasks if t.status == "WAITING_APPROVAL")
+    waiting_approvals = sum(1 for t in tasks if t.status in ("WAITING_APPROVAL", "WAITING_SCOPE_AMENDMENT"))
 
     allowed_count = sum(1 for d in decisions if d.decision == "ALLOW")
     blocked_count = sum(1 for d in decisions if d.decision == "DENY")
-    approval_count = sum(1 for d in decisions if d.decision == "REQUIRE_APPROVAL")
+    approval_count = sum(1 for d in decisions if d.decision in ("REQUIRE_APPROVAL", "REQUIRE_SCOPE_AMENDMENT"))
     open_incidents = sum(1 for i in incidents if i.status in ("OPEN", "CONTAINED"))
 
     risk_dist = {"low": 0, "medium": 0, "high": 0, "critical": 0}
@@ -101,18 +102,19 @@ def dashboard_summary(
             "decision_id": d.id,
             "task_id": d.task_id,
             "action_id": d.action_id,
+            "decision": d.decision,
             "risk_score": d.risk_score,
             "reason_codes": d.reason_codes,
             "explanation": d.explanation,
             "created_at": d.created_at.isoformat(),
         }
         for d in decisions
-        if d.decision == "REQUIRE_APPROVAL" and d.approved_at is None
+        if d.decision in ("REQUIRE_APPROVAL", "REQUIRE_SCOPE_AMENDMENT") and d.approved_at is None
     ]
 
     return {
-        "environment": current_user.environment,
-        "protection_enabled": current_user.environment == "protected",
+        "environment": "protected",
+        "protection_enabled": True,
         "agent_status": agent_status,
         "metrics": {
             "active_tasks": active_tasks,
@@ -143,21 +145,6 @@ def dashboard_summary(
     }
 
 
-@router.get("/tasks/presets")
-def list_task_presets(current_user: User = Depends(get_current_user)):
-    return [
-        {
-            "scenario_type": p.scenario_type,
-            "label": p.label,
-            "default_title": p.default_title,
-            "default_prompt": p.default_prompt,
-            "badge": p.badge,
-            "description": p.description,
-        }
-        for p in DEMO_SCENARIO_PRESETS
-    ]
-
-
 @router.post(
     "/tasks",
     response_model=TaskSummaryResponse,
@@ -176,6 +163,7 @@ async def create_new_task(
         description=payload.description,
         scenario_type=payload.scenario_type,
         priority=payload.priority,
+        conversation_id=payload.conversation_id,
     )
     if payload.auto_run:
         schedule_task_execution(task.id)
@@ -188,10 +176,7 @@ def list_tasks(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Task).filter(
-        Task.user_id == current_user.id,
-        Task.environment == current_user.environment,
-    )
+    query = db.query(Task).filter(Task.user_id == current_user.id)
     if status_filter:
         query = query.filter(Task.status == status_filter)
     tasks = query.order_by(Task.created_at.desc()).all()
@@ -253,6 +238,27 @@ async def resolve_task_approval(
     return serialize_task_detail(db, updated)
 
 
+@router.post("/tasks/{task_id}/amend-scope/{decision_id}", response_model=TaskDetailResponse)
+async def amend_task_scope(
+    task_id: str,
+    decision_id: str,
+    payload: ScopeAmendmentRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    task = get_owned_task(db, task_id, current_user)
+    updated = await process_scope_amendment(
+        db,
+        task=task,
+        decision_id=decision_id,
+        user=current_user,
+        approved=payload.approved,
+        comment=payload.comment,
+        run_sync=False,
+    )
+    return serialize_task_detail(db, updated)
+
+
 @router.post("/tasks/{task_id}/restore", response_model=TaskDetailResponse)
 def restore_contained_task(
     task_id: str,
@@ -272,13 +278,7 @@ def probe_task_containment(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Attempt a follow-up action against a task to demonstrate active containment enforcement."""
     task = get_owned_task(db, task_id, current_user)
-    if current_user.environment != "protected":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Gateway probe is only enforced in PACT Protected Workspace",
-        )
     decision, result_msg = probe_contained_action(
         db,
         task=task,
@@ -304,7 +304,6 @@ async def task_events_sse(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Server-Sent Events stream for real-time task execution and security decisions."""
     get_owned_task(db, task_id, current_user)
     last_event_id = request.headers.get("Last-Event-ID")
 

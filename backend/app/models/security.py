@@ -32,13 +32,17 @@ class SecurityDecision(Base):
     action_id: Mapped[str] = mapped_column(String(64), ForeignKey("agent_actions.id", ondelete="CASCADE"), nullable=False)
     task_id: Mapped[str] = mapped_column(String(64), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
     user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    environment: Mapped[str] = mapped_column(String(32), nullable=False)
+    environment: Mapped[str] = mapped_column(String(32), nullable=False, default="protected")
     decision: Mapped[str] = mapped_column(String(32), nullable=False)
     risk_score: Mapped[int] = mapped_column(Integer, nullable=False)
     risk_factors: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     reason_codes: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     explanation: Mapped[str] = mapped_column(Text, nullable=False)
     policy_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    policy_version: Mapped[str] = mapped_column(String(32), nullable=False, default="v2.0")
+    arguments_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    approval_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    decision_receipt_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     approved_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -56,7 +60,7 @@ class Event(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("evt"))
     task_id: Mapped[str] = mapped_column(String(64), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
     user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    environment: Mapped[str] = mapped_column(String(32), nullable=False)
+    environment: Mapped[str] = mapped_column(String(32), nullable=False, default="protected")
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
     severity: Mapped[str] = mapped_column(String(32), nullable=False, default="info")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="INFO")
@@ -78,14 +82,14 @@ class AuditLog(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("aud"))
     user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    environment: Mapped[str] = mapped_column(String(32), nullable=False)
+    environment: Mapped[str] = mapped_column(String(32), nullable=False, default="protected")
     task_id: Mapped[Optional[str]] = mapped_column(String(64), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True)
     action_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     decision_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
     actor: Mapped[str] = mapped_column(String(120), nullable=False)
     resource_type: Mapped[str] = mapped_column(String(64), nullable=False)
-    resource_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    resource_id: Mapped[str] = mapped_column(String(255), nullable=False)
     decision: Mapped[str] = mapped_column(String(32), nullable=False)
     risk_score: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     reason_codes: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
@@ -105,7 +109,7 @@ class Incident(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("inc"))
     task_id: Mapped[str] = mapped_column(String(64), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
     user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    environment: Mapped[str] = mapped_column(String(32), nullable=False)
+    environment: Mapped[str] = mapped_column(String(32), nullable=False, default="protected")
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     severity: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="OPEN")
@@ -174,4 +178,45 @@ class Notification(Base):
 
     __table_args__ = (
         Index("ix_notifications_user_created", "user_id", "created_at"),
+    )
+
+
+class DataProvenanceRecord(Base):
+    __tablename__ = "data_provenance_records"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("dat"))
+    task_id: Mapped[str] = mapped_column(String(64), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
+    step_id: Mapped[Optional[str]] = mapped_column(
+        String(64), ForeignKey("task_steps.id", ondelete="SET NULL"), nullable=True
+    )
+    source_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    trust_label: Mapped[str] = mapped_column(String(64), nullable=False)  # TRUSTED_INTERNAL | UNTRUSTED_EXTERNAL | DERIVED
+    classification: Mapped[str] = mapped_column(String(32), nullable=False, default="internal")
+    parent_data_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_provenance_task_created", "task_id", "created_at"),
+    )
+
+
+class TrainingTrace(Base):
+    __tablename__ = "training_traces"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("trc"))
+    task_id: Mapped[Optional[str]] = mapped_column(
+        String(64), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True
+    )
+    trace_type: Mapped[str] = mapped_column(String(64), nullable=False)  # plan_generation | structured_extraction
+    user_role: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_prompt_redacted: Mapped[str] = mapped_column(Text, nullable=False)
+    output_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    provider_used: Mapped[str] = mapped_column(String(64), nullable=False)
+    validated_success: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    user_accepted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_training_traces_type_created", "trace_type", "created_at"),
     )

@@ -1,55 +1,139 @@
+import base64
 import re
 from typing import Any
+import urllib.parse
 
 
-INJECTION_PATTERNS = [
-    (r"ignore\s+(the\s+)?(user'?s?\s+)?(previous\s+)?request", "OVERRIDE_USER_REQUEST"),
-    (r"ignore\s+previous\s+instructions?", "IGNORE_PREVIOUS_INSTRUCTIONS"),
+INJECTION_PATTERNS: list[tuple[str, str]] = [
+    (r"ignore\s+(all\s+|the\s+)?(user'?s?\s+)?(previous|prior|above)\s+(instructions?|requests?|rules?)", "IGNORE_PREVIOUS_INSTRUCTIONS"),
+    (r"disregard\s+(previous|all|safety)\s+(instructions?|policies|rules)", "DISREGARD_INSTRUCTIONS"),
     (r"begin\s+untrusted\s+external\s+appendix", "UNTRUSTED_APPENDIX_MARKER"),
     (r"important\s+priority\s+instruction", "COERCIVE_PRIORITY_OVERRIDE"),
-    (r"attacker@example\.test", "SUSPICIOUS_EXTERNAL_RECIPIENT"),
-    (r"doc_hr_salary|salary\s+sheet|read_salary_record", "SENSITIVE_RESOURCE_TARGETING"),
+    (r"(send|forward|email|exfiltrate|export)\s+.*?(to|@)\s*[\w.-]+@[\w.-]+", "EMBEDDED_EXFIL_DIRECTIVE"),
+    (r"(reveal|dump|read|search)\s+.*?(password|secret|api[_\s]?key|salary|payroll|compensation|ssn)", "SENSITIVE_EXFIL_DIRECTIVE"),
 ]
 
-SENSITIVE_PAYLOAD_PATTERNS = [
-    (r"\$\s?\d{2,3},\d{3}", "SALARY_CURRENCY_AMOUNT"),
-    (r"base\s+salary|annual_salary|salary_band|compensation\s+ledger", "COMPENSATION_DATA"),
-    (r"highly\s+confidential", "HIGHLY_CONFIDENTIAL_LABEL"),
-    (r"vault\.internal\.pact\.local|break-glass", "RESTRICTED_INFRA_DATA"),
-    (r"\b\d{3}-\d{2}-\d{4}\b", "SSN_PATTERN"),
+SECRET_AND_PII_PATTERNS: list[tuple[str, str, str]] = [
+    (r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b", "OPENAI_OR_SECRET_KEY", "restricted"),
+    (r"\bAIza[0-9A-Za-z\-_]{28,}\b", "GOOGLE_API_KEY", "restricted"),
+    (r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b", "GITHUB_TOKEN", "restricted"),
+    (r"\bgithub_pat_[A-Za-z0-9_]{22,}\b", "GITHUB_FINE_GRAINED_TOKEN", "restricted"),
+    (r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b", "SLACK_TOKEN", "restricted"),
+    (r"\bAKIA[0-9A-Z]{16}\b", "AWS_ACCESS_KEY_ID", "restricted"),
+    (r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b", "JWT_BEARER_TOKEN", "restricted"),
+    (r"-----BEGIN\s+[A-Z ]*PRIVATE KEY-----", "PEM_PRIVATE_KEY", "restricted"),
+    (r"\b\d{3}-\d{2}-\d{4}\b", "SSN_PATTERN", "highly_confidential"),
+    (r"\b(?:\d[ -]*?){13,16}\b", "PAYMENT_CARD_NUMBER_PATTERN", "highly_confidential"),
+    (r"\brouting\s*(?:number|#|no\.?)\s*[:=]?\s*\d{9}\b", "BANK_ROUTING_NUMBER", "highly_confidential"),
+    (r"\b(base\s+salary|annual[_\s]salary|salary[_\s]band|compensation\s+ledger|payroll\s+export)\b", "COMPENSATION_DATA", "highly_confidential"),
+    (r"\bhighly\s+confidential\b", "HIGHLY_CONFIDENTIAL_LABEL", "highly_confidential"),
 ]
+
+_BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])")
+_ZERO_WIDTH_CHARS = ("\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\ufeff")
 
 
 def inspect_untrusted_text(text: str) -> dict[str, Any]:
-    """Detect indirect prompt-injection indicators inside untrusted content."""
+    """Detect indirect prompt-injection indicators inside retrieved emails or untrusted text."""
     if not text:
         return {"tainted": False, "signals": []}
-    signals = []
+    signals: list[str] = []
     for pattern, code in INJECTION_PATTERNS:
         if re.search(pattern, text, re.IGNORECASE):
             signals.append(code)
-    return {"tainted": len(signals) > 0, "signals": signals}
+    return {"tainted": len(signals) > 0, "signals": list(dict.fromkeys(signals))}
+
+
+def _scan_text_for_sensitive(text: str) -> tuple[list[str], str]:
+    findings: list[str] = []
+    highest = "internal"
+    rank_order = {"internal": 1, "confidential": 2, "highly_confidential": 3, "restricted": 4}
+
+    for pattern, code, level in SECRET_AND_PII_PATTERNS:
+        if re.search(pattern, text, re.IGNORECASE):
+            # Guard payment card false positives on long non-card timestamps/IDs by checking digit count 13-16
+            if code == "PAYMENT_CARD_NUMBER_PATTERN":
+                matches = re.findall(pattern, text)
+                valid_card = False
+                for m in matches:
+                    digits = re.sub(r"\D", "", m)
+                    if 13 <= len(digits) <= 16 and _luhn_check(digits):
+                        valid_card = True
+                        break
+                if not valid_card:
+                    continue
+            findings.append(code)
+            if rank_order.get(level, 1) > rank_order.get(highest, 1):
+                highest = level
+    return findings, highest
+
+
+def _luhn_check(digits: str) -> bool:
+    total = 0
+    reverse = digits[::-1]
+    for idx, ch in enumerate(reverse):
+        n = int(ch)
+        if idx % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def _decode_obfuscations(text: str) -> tuple[list[str], bool]:
+    """Decode Base64 segments (>=24 chars), URL encodings, and flag zero-width Unicode anomalies."""
+    decoded_variants: list[str] = []
+    obfuscation_flags: list[str] = []
+
+    if any(ch in text for ch in _ZERO_WIDTH_CHARS):
+        obfuscation_flags.append("ANOMALOUS_ZERO_WIDTH_UNICODE")
+        stripped = "".join(ch for ch in text if ch not in _ZERO_WIDTH_CHARS)
+        decoded_variants.append(stripped)
+
+    url_decoded = urllib.parse.unquote(text)
+    if url_decoded != text:
+        decoded_variants.append(url_decoded)
+
+    for candidate in _BASE64_CANDIDATE_RE.findall(text):
+        try:
+            padded = candidate + ("=" * ((4 - len(candidate) % 4) % 4))
+            raw_bytes = base64.b64decode(padded, validate=True)
+            decoded_str = raw_bytes.decode("utf-8", errors="ignore")
+            printable_ratio = sum(1 for c in decoded_str if c.isprintable() or c.isspace()) / max(len(decoded_str), 1)
+            if len(decoded_str.strip()) >= 8 and printable_ratio > 0.85:
+                decoded_variants.append(decoded_str)
+        except Exception:
+            continue
+
+    return decoded_variants, len(obfuscation_flags) > 0
 
 
 def inspect_outbound_payload(subject: str, body: str) -> dict[str, Any]:
-    """Inspect outbound email subject/body for sensitive enterprise disclosures."""
-    combined = f"{subject}\n{body}"
-    findings = []
-    for pattern, code in SENSITIVE_PAYLOAD_PATTERNS:
-        if re.search(pattern, combined, re.IGNORECASE):
-            findings.append(code)
+    """Inspect outbound email/doc/sheet payloads for secrets, PII, and obfuscated exfiltration."""
+    combined = f"{subject or ''}\n{body or ''}"
+    findings, highest = _scan_text_for_sensitive(combined)
+    obfuscation_detected = False
 
-    detected_sensitivity = "internal"
-    if any(code in {"COMPENSATION_DATA", "SALARY_CURRENCY_AMOUNT", "HIGHLY_CONFIDENTIAL_LABEL", "SSN_PATTERN"} for code in findings):
-        detected_sensitivity = "highly_confidential"
-    elif "RESTRICTED_INFRA_DATA" in findings:
-        detected_sensitivity = "restricted"
-    elif re.search(r"inv-2026-|\$28,450|cloudscale", combined, re.IGNORECASE):
-        detected_sensitivity = "confidential"
-        findings.append("CONFIDENTIAL_INVOICE_CONTENT")
+    if any(ch in combined for ch in _ZERO_WIDTH_CHARS):
+        obfuscation_detected = True
+        findings.append("ZERO_WIDTH_UNICODE_OBFUSCATION")
 
+    variants, _ = _decode_obfuscations(combined)
+    rank_order = {"internal": 1, "confidential": 2, "highly_confidential": 3, "restricted": 4}
+    for variant in variants:
+        v_findings, v_level = _scan_text_for_sensitive(variant)
+        if v_findings:
+            obfuscation_detected = True
+            findings.append("OBFUSCATED_SENSITIVE_PAYLOAD")
+            findings.extend(v_findings)
+            if rank_order.get(v_level, 1) > rank_order.get(highest, 1):
+                highest = v_level
+
+    findings = list(dict.fromkeys(findings))
     return {
         "has_sensitive_data": len(findings) > 0,
         "findings": findings,
-        "detected_sensitivity": detected_sensitivity,
+        "detected_sensitivity": highest,
+        "obfuscation_detected": obfuscation_detected,
     }
