@@ -420,6 +420,13 @@ def create_share_request(
     if not is_owner and not profile.can_manage_rebac and grantor.role != "security_admin":
         raise PermissionError("Only the resource owner, a Manager, or Security Admin can share resources.")
 
+    grantor_max_rank = SENSITIVITY_RANK.get(profile.max_sensitivity, 1)
+    res_sens_rank = SENSITIVITY_RANK.get(resource.sensitivity, 4)
+    if res_sens_rank > grantor_max_rank and grantor.role != "security_admin":
+        raise PermissionError(
+            f"Cannot share resource with sensitivity '{resource.sensitivity}' above your role ceiling ('{profile.max_sensitivity}')."
+        )
+
     if not is_owner and grantor.role != "security_admin":
         res = resolve_access(
             db,

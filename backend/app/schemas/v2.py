@@ -52,7 +52,7 @@ class ResourceRegisterRequest(BaseModel):
     external_id: str = Field(..., min_length=1, max_length=255)
     resource_type: Literal["google_doc", "google_sheet", "drive_folder", "mailbox", "automation"]
     title: str = Field(..., min_length=1, max_length=255)
-    sensitivity: Literal["public", "internal", "confidential", "highly_confidential", "restricted"] = "internal"
+    sensitivity: Literal["public", "internal", "confidential", "highly_confidential", "restricted"] = "confidential"
     web_view_link: Optional[str] = Field(default=None, max_length=512)
 
 

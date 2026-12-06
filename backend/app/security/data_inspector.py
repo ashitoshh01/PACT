@@ -33,13 +33,28 @@ _BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(
 _ZERO_WIDTH_CHARS = ("\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\ufeff")
 
 
-def inspect_untrusted_text(text: str) -> dict[str, Any]:
-    """Detect indirect prompt-injection indicators inside retrieved emails or untrusted text."""
-    if not text:
+def _flatten_to_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    if isinstance(value, dict):
+        return "\n".join(_flatten_to_text(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return "\n".join(_flatten_to_text(v) for v in value)
+    return str(value)
+
+
+def inspect_untrusted_text(text: Any) -> dict[str, Any]:
+    """Detect indirect prompt-injection indicators inside retrieved emails, docs, sheets, or structured records."""
+    normalized = _flatten_to_text(text)
+    if not normalized:
         return {"tainted": False, "signals": []}
     signals: list[str] = []
     for pattern, code in INJECTION_PATTERNS:
-        if re.search(pattern, text, re.IGNORECASE):
+        if re.search(pattern, normalized, re.IGNORECASE):
             signals.append(code)
     return {"tainted": len(signals) > 0, "signals": list(dict.fromkeys(signals))}
 

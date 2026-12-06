@@ -6,14 +6,50 @@ from app.connectors.google.oauth_client import LOGIN_SCOPES, WORKSPACE_SCOPES, u
 from app.core import database as db_mod
 
 
+def _ensure_bootstrap_admin_token() -> str:
+    from app.core.security import create_access_token, hash_password
+    from app.models.user import User
+
+    with db_mod.SessionLocal() as db:
+        admin = db.query(User).filter(User.email == "bootstrap.admin@company.com").first()
+        if admin is None:
+            admin = User(
+                email="bootstrap.admin@company.com",
+                password_hash=hash_password("AdminPass!2026"),
+                display_name="Bootstrap Security Admin",
+                role="security_admin",
+                role_confirmed=True,
+                auth_provider="local",
+                environment="protected",
+            )
+            db.add(admin)
+            db.commit()
+            db.refresh(admin)
+        return create_access_token(admin)
+
+
 def _register(client, *, email: str, password: str, name: str, role: str) -> tuple[str, dict]:
     resp = client.post(
         "/api/v1/auth/register",
-        json={"email": email, "password": password, "display_name": name, "role": role},
+        json={"email": email, "password": password, "display_name": name},
     )
     assert resp.status_code == 201, resp.text
     data = resp.json()
-    return data["access_token"], data["user"]
+    user_data = data["user"]
+    if role == "developer":
+        return data["access_token"], user_data
+
+    admin_tok = _ensure_bootstrap_admin_token()
+    promo = client.patch(
+        f"/api/v1/auth/users/{user_data['id']}/role",
+        headers={"Authorization": f"Bearer {admin_tok}"},
+        json={"role": role},
+    )
+    assert promo.status_code == 200, promo.text
+    login_resp = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    assert login_resp.status_code == 200, login_resp.text
+    login_data = login_resp.json()
+    return login_data["access_token"], login_data["user"]
 
 
 def test_conversation_retry_skips_blocked_dep_and_returns_fetch_summary_and_followup_doc(client, monkeypatch):

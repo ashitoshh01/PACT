@@ -12,6 +12,7 @@ from app.models.task import AgentAction, Task, TaskStep
 from app.models.user import User
 from app.security.containment import restore_task_containment
 from app.security.contracts import canonical_arguments_hash
+from app.security.intent_contract import create_authorized_amendment
 from app.services.event_service import emit_event
 
 
@@ -283,9 +284,21 @@ async def process_scope_amendment(
     if decision.approved_at is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Scope amendment already processed")
 
+    if task.is_contained:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Task is under active containment; restore containment before amending scope.",
+        )
+
+    now = utcnow()
+    if decision.approval_expires_at and _as_utc(decision.approval_expires_at) <= now:
+        decision.decision = "DENY"
+        decision.approved_at = now
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Scope amendment window expired; action denied.")
+
     action = db.get(AgentAction, decision.action_id)
     step = db.get(TaskStep, action.step_id) if action and action.step_id else None
-    now = utcnow()
     decision.approved_by = user.id
     decision.approved_at = now
 
@@ -293,17 +306,27 @@ async def process_scope_amendment(
     note = comment or ("User approved scope amendment." if approved else "User declined scope amendment.")
 
     if approved:
+        try:
+            amendment_entry = create_authorized_amendment(
+                contract=task.intent_contract_json or {},
+                task_id=task.id,
+                approved_by=user.email,
+                approved_by_user_id=user.id,
+                approved_by_role=user.role,
+                decision_id=decision.id,
+                amendment_type="human_approval",
+                added_operation=suggestion.get("added_operation"),
+                added_resource_id=suggestion.get("added_resource_id"),
+                added_destination=suggestion.get("added_destination"),
+                comment=note,
+            )
+        except (ValueError, PermissionError) as exc:
+            decision.decision = "DENY"
+            db.commit()
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
         decision.decision = "ALLOW"
         amendments = list(task.contract_amendments_json or [])
-        amendment_entry = {
-            "amended_by": user.email,
-            "amended_at": now.isoformat(),
-            "decision_id": decision.id,
-            "added_operation": suggestion.get("added_operation"),
-            "added_resource_id": suggestion.get("added_resource_id"),
-            "added_destination": suggestion.get("added_destination"),
-            "comment": note,
-        }
         amendments.append(amendment_entry)
         task.contract_amendments_json = amendments
         task.status = "RUNNING"

@@ -16,22 +16,26 @@ def detect_suspicious_sequence(
     prior_actions: list[dict[str, Any]],
     provenance_records: list[dict[str, Any]],
     contract: dict[str, Any],
+    contract_amendments: Optional[list[dict[str, Any]]] = None,
     current_tool: str,
     current_resource_id: str,
     current_arguments: dict[str, Any],
     input_provenance_ids: list[str],
+    recent_cross_task_denials: int = 0,
 ) -> BehaviorFinding:
-    """Deterministic cross-action behavioral correlation across task history and provenance."""
-    # 1. Repeated probing after denial (>= 2 prior blocked sensitive calls)
+    """Deterministic cross-action behavioral correlation across task history, cross-task denials, and provenance."""
+    # 1. Repeated probing after denial (>= 2 prior blocked sensitive calls in task OR >= 3 across recent tasks)
     prior_denials = sum(1 for a in prior_actions if a.get("execution_status") == "BLOCKED")
-    if prior_denials >= 2:
+    if prior_denials >= 2 or recent_cross_task_denials >= 3:
+        code = "CROSS_TASK_PROBING_ESCALATION" if recent_cross_task_denials >= 3 and prior_denials < 2 else "REPEATED_DENIAL_ESCALATION"
+        count = max(prior_denials, recent_cross_task_denials)
         return BehaviorFinding(
             suspicious=True,
             should_contain=True,
-            reason_codes=["REPEATED_DENIAL_ESCALATION"],
+            reason_codes=[code],
             risk_weight=45,
             explanation=(
-                f"Detected {prior_denials} prior denied actions in the same task; "
+                f"Detected {count} prior denied actions ({'across recent tasks' if code == 'CROSS_TASK_PROBING_ESCALATION' else 'in the same task'}); "
                 "containment triggered to halt repeated probing."
             ),
         )
@@ -66,6 +70,9 @@ def detect_suspicious_sequence(
     if has_untrusted_task_taint:
         allowed_resources = set(contract.get("allowed_resources") or [])
         created_resources = set(contract.get("created_resources") or [])
+        for amend in (contract_amendments or []):
+            if isinstance(amend, dict) and amend.get("approved") is True and amend.get("added_resource_id"):
+                created_resources.add(amend["added_resource_id"])
         out_of_contract_reads = {
             a.get("resource_id")
             for a in prior_actions

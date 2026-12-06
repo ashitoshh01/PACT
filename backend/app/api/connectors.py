@@ -1,18 +1,20 @@
 from typing import Optional
 import urllib.parse
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.connectors.google import drive_adapter
 from app.connectors.google.oauth_client import (
+    ALLOWED_GOOGLE_SCOPES,
     WORKSPACE_SCOPES,
     build_google_auth_url,
     decrypt_token,
     exchange_code_for_tokens,
     fetch_google_userinfo,
     get_valid_google_access_token_async,
+    redact_secrets,
     revoke_google_token,
     sign_oauth_state,
     upsert_oauth_connection,
@@ -20,10 +22,11 @@ from app.connectors.google.oauth_client import (
 )
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import decode_access_token, extract_token_from_request, get_current_user
 from app.models.oauth import OAuthConnection
 from app.models.security import AuditLog
 from app.models.user import User
+from app.security.contracts import gateway_execution_context
 from app.security.rebac import register_resource
 
 
@@ -81,6 +84,7 @@ def connect_google_workspace(
 
 @router.get("/google/callback")
 async def connect_google_callback(
+    request: Request,
     code: Optional[str] = Query(default=None),
     state: Optional[str] = Query(default=None),
     error: Optional[str] = Query(default=None),
@@ -100,10 +104,15 @@ async def connect_google_callback(
         )
 
     try:
-        state_data = verify_oauth_state(state)
+        state_data = verify_oauth_state(state, db=db, expected_flow="connect_workspace")
         user_id = state_data.get("user_id")
         if not user_id:
             raise ValueError("Missing user_id in OAuth state")
+        session_tok = extract_token_from_request(request)
+        if session_tok:
+            tok_payload = decode_access_token(session_tok)
+            if tok_payload.get("sub") != user_id:
+                raise ValueError("Authenticated session does not match OAuth callback user")
         user = db.get(User, user_id)
         if user is None:
             raise ValueError("User no longer exists")
@@ -113,13 +122,18 @@ async def connect_google_callback(
         access_tok = token_data["access_token"]
         refresh_tok = token_data.get("refresh_token")
         expires_in = token_data.get("expires_in", 3600)
-        scope_str = token_data.get("scope", "")
-        scopes = [s.strip() for s in scope_str.split() if s.strip()]
+        scope_str = str(token_data.get("scope") or "")
+        scopes = [s.strip() for s in scope_str.split() if s.strip() in ALLOWED_GOOGLE_SCOPES]
+        if not scopes:
+            raise ValueError("Google OAuth did not grant any authorized workspace scopes")
         userinfo = await fetch_google_userinfo(access_tok)
+        if userinfo.get("email_verified") is False:
+            raise ValueError("Google account email is not verified")
         provider_email = str(userinfo.get("email") or user.email).strip().lower()
     except Exception as exc:
+        safe_err = redact_secrets(str(exc))
         return RedirectResponse(
-            url=f"{frontend_base}/connectors?error={urllib.parse.quote(str(exc))}",
+            url=f"{frontend_base}/connectors?error={urllib.parse.quote(safe_err)}",
             status_code=status.HTTP_302_FOUND,
         )
 
@@ -130,7 +144,7 @@ async def connect_google_callback(
         access_token=access_tok,
         refresh_token=refresh_tok,
         expires_in=expires_in,
-        scopes=scopes or WORKSPACE_SCOPES,
+        scopes=scopes,
     )
     register_resource(
         db,
@@ -172,7 +186,8 @@ async def sync_google_drive_resources(
         access_token, _ = await get_valid_google_access_token_async(
             db, user_id=current_user.id, required_scopes=["drive_any"]
         )
-        listing = await drive_adapter.list_files_async(access_token, page_size=50)
+        with gateway_execution_context():
+            listing = await drive_adapter.list_files_async(access_token, page_size=50)
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

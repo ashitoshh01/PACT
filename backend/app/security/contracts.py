@@ -1,10 +1,14 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
 import hmac
 import json
 import secrets
 import time
-from typing import Any, Literal, Optional
+from typing import Any, Iterator, Literal, Optional
+
+from app.core.config import get_settings
 
 
 DecisionValue = Literal["ALLOW", "DENY", "REQUIRE_APPROVAL", "REQUIRE_SCOPE_AMENDMENT"]
@@ -20,7 +24,33 @@ class ContainmentActiveError(PermissionError):
     """Raised when a sensitive action is attempted on a contained task/session."""
 
 
-_GATEWAY_MINT_KEY = secrets.token_bytes(32)
+_GATEWAY_EXECUTION_ACTIVE: ContextVar[bool] = ContextVar("pact_gateway_execution_active", default=False)
+
+
+def _get_gateway_mint_key() -> bytes:
+    """Derive persistent execution-token signing key from configured SECRET_KEY."""
+    secret = get_settings().SECRET_KEY.encode("utf-8")
+    return hmac.new(secret, b"pact-gateway-execution-token-v2", hashlib.sha256).digest()
+
+
+def is_gateway_execution_active() -> bool:
+    return bool(_GATEWAY_EXECUTION_ACTIVE.get())
+
+
+def require_gateway_execution(operation: str = "external_connector") -> None:
+    if not is_gateway_execution_active():
+        raise SecurityBypassError(
+            f"Direct '{operation}' call blocked: protected external operations must execute via PactGateway and ProtectedToolExecutor."
+        )
+
+
+@contextmanager
+def gateway_execution_context() -> Iterator[None]:
+    tok = _GATEWAY_EXECUTION_ACTIVE.set(True)
+    try:
+        yield
+    finally:
+        _GATEWAY_EXECUTION_ACTIVE.reset(tok)
 
 
 def canonical_arguments_hash(arguments: dict[str, Any]) -> str:
@@ -31,7 +61,7 @@ def canonical_arguments_hash(arguments: dict[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class AuthorizedExecutionToken:
-    """Non-forgeable, argument-bound, expiring, single-use capability token minted solely by PactGateway."""
+    """Non-forgeable, principal/task/argument-bound, expiring, single-use capability token minted solely by PactGateway."""
 
     action_id: str
     decision_id: str
@@ -42,6 +72,9 @@ class AuthorizedExecutionToken:
     environment: str
     expires_at: int
     signature: str
+    principal_id: str = ""
+    task_id: str = ""
+    token_id: str = ""
 
     @classmethod
     def mint(
@@ -52,16 +85,19 @@ class AuthorizedExecutionToken:
         tool_name: str,
         resource_id: str,
         arguments_hash: str,
+        principal_id: str = "",
+        task_id: str = "",
         environment: str = "protected",
         policy_version: str = POLICY_VERSION,
         ttl_seconds: int = DEFAULT_TOKEN_TTL_SECONDS,
     ) -> "AuthorizedExecutionToken":
         exp = int(time.time()) + max(1, ttl_seconds)
+        tok_id = secrets.token_hex(16)
         payload = (
-            f"{action_id}|{decision_id}|{tool_name}|{resource_id}|"
+            f"{tok_id}|{principal_id}|{task_id}|{action_id}|{decision_id}|{tool_name}|{resource_id}|"
             f"{arguments_hash}|{policy_version}|{environment}|{exp}"
         ).encode("utf-8")
-        sig = hmac.new(_GATEWAY_MINT_KEY, payload, hashlib.sha256).hexdigest()
+        sig = hmac.new(_get_gateway_mint_key(), payload, hashlib.sha256).hexdigest()
         return cls(
             action_id=action_id,
             decision_id=decision_id,
@@ -72,6 +108,9 @@ class AuthorizedExecutionToken:
             environment=environment,
             expires_at=exp,
             signature=sig,
+            principal_id=principal_id,
+            task_id=task_id,
+            token_id=tok_id,
         )
 
     def verify(
@@ -81,17 +120,24 @@ class AuthorizedExecutionToken:
         tool_name: str,
         resource_id: str,
         arguments_hash: str,
+        principal_id: Optional[str] = None,
+        task_id: Optional[str] = None,
         environment: str = "protected",
     ) -> bool:
         if environment != "protected" or self.environment != "protected":
             return False
         if int(time.time()) > self.expires_at:
             return False
+        if self.principal_id and principal_id is not None and self.principal_id != principal_id:
+            return False
+        if self.task_id and task_id is not None and self.task_id != task_id:
+            return False
         payload = (
-            f"{self.action_id}|{self.decision_id}|{self.tool_name}|{self.resource_id}|"
-            f"{self.arguments_hash}|{self.policy_version}|{self.environment}|{self.expires_at}"
+            f"{self.token_id}|{self.principal_id}|{self.task_id}|{self.action_id}|{self.decision_id}|"
+            f"{self.tool_name}|{self.resource_id}|{self.arguments_hash}|{self.policy_version}|"
+            f"{self.environment}|{self.expires_at}"
         ).encode("utf-8")
-        expected = hmac.new(_GATEWAY_MINT_KEY, payload, hashlib.sha256).hexdigest()
+        expected = hmac.new(_get_gateway_mint_key(), payload, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(self.signature, expected):
             return False
         return (

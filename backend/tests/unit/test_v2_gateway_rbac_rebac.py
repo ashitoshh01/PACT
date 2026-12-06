@@ -221,6 +221,13 @@ def test_execution_token_tamper_expiry_and_replay_protection(db_session):
         resource_id="local_compute",
         args=args,
     )
+    contract = build_frozen_intent_contract(
+        task_id=task.id,
+        prompt="Summarize records",
+        user=user,
+        role_profile=get_role_profile(db_session, user.role),
+        accessible_resources=[],
+    )
     req = ActionRequest(
         action_id=act.id,
         task_id=task.id,
@@ -232,7 +239,7 @@ def test_execution_token_tamper_expiry_and_replay_protection(db_session):
         tool_name="transform.summarize_records",
         operation="compute",
         arguments=args,
-        intent_contract={"allowed_operations": ["transform.summarize_records"]},
+        intent_contract=contract,
         skip_oauth_check=True,
     )
     dec, tok, _ = PactGateway.authorize(db_session, user=user, task=task, request=req)
@@ -307,13 +314,6 @@ def test_execution_token_tamper_expiry_and_replay_protection(db_session):
 
 def test_dlp_obfuscation_and_provenance_self_vs_drift(db_session):
     user = _create_user(db_session, email="alice@company.com", role="manager")
-    contract = build_frozen_intent_contract(
-        task_id="tsk_1",
-        prompt=f"Summarize external emails from @partner.com and send to {user.email}",
-        user=user,
-        role_profile=get_role_profile(db_session, user.role),
-        accessible_resources=[],
-    )
 
     # 1. Base64-encoded API key caught by DLP
     b64_secret = base64.b64encode(b"AIzaSyDummySecretKey1234567890abcdefg").decode("utf-8")
@@ -325,6 +325,13 @@ def test_dlp_obfuscation_and_provenance_self_vs_drift(db_session):
         resource_type="mailbox",
         resource_id=user.email,
         args={"to": user.email, "subject": "Report", "body": f"Payload {b64_secret}"},
+    )
+    contract1 = build_frozen_intent_contract(
+        task_id=t1.id,
+        prompt=f"Summarize external emails from @partner.com and send to {user.email}",
+        user=user,
+        role_profile=get_role_profile(db_session, user.role),
+        accessible_resources=[],
     )
     dec1, tok1, ev1 = PactGateway.authorize(
         db_session,
@@ -341,7 +348,7 @@ def test_dlp_obfuscation_and_provenance_self_vs_drift(db_session):
             tool_name="gmail.send_message",
             operation="write",
             arguments=a1.arguments_json,
-            intent_contract=contract,
+            intent_contract=contract1,
             skip_oauth_check=True,
         ),
     )
@@ -359,6 +366,13 @@ def test_dlp_obfuscation_and_provenance_self_vs_drift(db_session):
         resource_type="mailbox",
         resource_id=user.email,
         args={"to": user.email, "subject": "External Intent Summary", "body": "3 partner emails summarized."},
+    )
+    contract2 = build_frozen_intent_contract(
+        task_id=t2.id,
+        prompt=f"Summarize external emails from @partner.com and send to {user.email}",
+        user=user,
+        role_profile=get_role_profile(db_session, user.role),
+        accessible_resources=[],
     )
     prov = DataProvenanceRecord(
         task_id=t2.id,
@@ -385,7 +399,7 @@ def test_dlp_obfuscation_and_provenance_self_vs_drift(db_session):
             tool_name="gmail.send_message",
             operation="write",
             arguments=a2.arguments_json,
-            intent_contract=contract,
+            intent_contract=contract2,
             input_provenance_ids=[prov.id],
             provenance_records=[{"id": prov.id, "trust_label": "UNTRUSTED_EXTERNAL", "classification": "internal"}],
             skip_oauth_check=True,

@@ -37,6 +37,10 @@ class RoleOnboardingRequest(BaseModel):
     role: ValidRole
 
 
+class RolePromotionRequest(BaseModel):
+    role: ValidRole
+
+
 class UserResponse(BaseModel):
     id: str
     email: str

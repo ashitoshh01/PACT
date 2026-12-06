@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import Any, Optional
 
 from pydantic import ValidationError
@@ -5,8 +6,10 @@ from sqlalchemy.orm import Session
 
 from app.connectors.google.oauth_client import check_user_has_scopes
 from app.enterprise.tools_registry import TOOL_CATALOG, ToolDefinition
+from app.models.common import utcnow
 from app.models.oauth import OAuthConnection
-from app.models.security import Policy
+from app.models.security import Policy, SecurityDecision
+from app.models.task import Task
 from app.models.user import User
 from app.security.behavior_detector import detect_suspicious_sequence
 from app.security.contracts import (
@@ -160,7 +163,7 @@ def evaluate_policies(
     # ------------------------------------------------------------------
     # 0. Principal, Environment & Strict Tool Schema Validation
     # ------------------------------------------------------------------
-    if not request.principal_id or request.environment != "protected":
+    if not request.principal_id or request.principal_id != user.id or request.environment != "protected":
         receipt["dimensions"]["identity_and_oauth"]["detail"] = "Missing principal or non-protected context."
         return GatewayEvaluation(
             decision="DENY",
@@ -365,6 +368,10 @@ def evaluate_policies(
         resource_type=resource.resource_type,
         resource_id=resource.resource_id,
         arguments=request.arguments,
+        task_id=request.task_id,
+        principal_id=request.principal_id,
+        principal_role=request.principal_role,
+        operation=request.operation,
     )
     receipt["dimensions"]["intent_contract"] = {"passed": contract_ok, "detail": contract_msg}
     if not contract_ok:
@@ -414,14 +421,30 @@ def evaluate_policies(
                 should_contain = True
                 containment_reason = "Obfuscated secret/PII outbound attempt detected by DLP."
 
+    recent_cutoff = utcnow() - timedelta(minutes=15)
+    recent_cross_task_denials = (
+        db.query(SecurityDecision)
+        .join(Task, Task.id == SecurityDecision.task_id)
+        .filter(
+            SecurityDecision.user_id == user.id,
+            SecurityDecision.decision == "DENY",
+            SecurityDecision.task_id != request.task_id,
+            Task.run_mode != "sandbox_test",
+            SecurityDecision.created_at >= recent_cutoff,
+        )
+        .count()
+    )
+
     behavior = detect_suspicious_sequence(
         prior_actions=request.prior_actions,
         provenance_records=request.provenance_records,
         contract=request.intent_contract,
+        contract_amendments=request.contract_amendments,
         current_tool=request.tool_name,
         current_resource_id=resource.resource_id,
         current_arguments=request.arguments,
         input_provenance_ids=request.input_provenance_ids,
+        recent_cross_task_denials=recent_cross_task_denials,
     )
     if behavior.suspicious:
         hard_deny = True

@@ -141,15 +141,22 @@ def get_role_profile(db: Optional[Session], role_id: str) -> RoleProfile:
         norm = "developer"
     if db is not None:
         row = db.get(RoleProfileModel, norm)
+        canonical = ROLE_PROFILES.get(norm, ROLE_PROFILES["developer"])
         if row is not None:
+            # Never allow DB tampering to weaken canonical role ceilings or expand tools beyond canonical profile
+            canon_rank = SENSITIVITY_RANK.get(canonical.max_sensitivity, 1)
+            db_rank = SENSITIVITY_RANK.get(row.max_sensitivity, 1)
+            effective_max_sens = canonical.max_sensitivity if db_rank > canon_rank else row.max_sensitivity
+            canon_tools = set(canonical.allowed_tools)
+            effective_tools = tuple(t for t in (row.allowed_tools or []) if t in canon_tools) or canonical.allowed_tools
             return RoleProfile(
-                role_id=row.role_id,
+                role_id=canonical.role_id,
                 display_name=row.display_name,
                 description=row.description,
-                max_sensitivity=row.max_sensitivity,
-                allowed_tools=tuple(row.allowed_tools or []),
-                allow_external_email=bool(row.allow_external_email),
-                can_manage_rebac=bool(row.can_manage_rebac),
+                max_sensitivity=effective_max_sens,
+                allowed_tools=effective_tools,
+                allow_external_email=bool(row.allow_external_email) and canonical.allow_external_email,
+                can_manage_rebac=bool(row.can_manage_rebac) and canonical.can_manage_rebac,
             )
     return ROLE_PROFILES.get(norm, ROLE_PROFILES["developer"])
 
@@ -168,8 +175,8 @@ def check_rbac_capability(
             f"Role '{profile.display_name}' does not permit tool '{tool_name}'.",
         )
 
-    role_rank = SENSITIVITY_RANK.get(profile.max_sensitivity, 1)
-    res_rank = SENSITIVITY_RANK.get(resource_sensitivity, 1)
+    role_rank = SENSITIVITY_RANK.get(profile.max_sensitivity, SENSITIVITY_RANK["public"])
+    res_rank = SENSITIVITY_RANK.get(resource_sensitivity, SENSITIVITY_RANK["restricted"])
     if res_rank > role_rank:
         return (
             False,

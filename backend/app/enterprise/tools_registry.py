@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import threading
 from typing import Any, Callable, Optional, Type
 
 from pydantic import BaseModel, Field
@@ -17,6 +18,7 @@ from app.security.contracts import (
     AuthorizedExecutionToken,
     SecurityBypassError,
     canonical_arguments_hash,
+    gateway_execution_context,
 )
 from app.security.rebac import register_resource, resolve_access
 
@@ -451,6 +453,18 @@ TOOL_CATALOG: dict[str, ToolDefinition] = {
 class ProtectedToolExecutor:
     """Enforces that NO workspace tool executes without a valid, unexpired, argument-bound, single-use gateway token."""
 
+    _CONSUME_LOCKS_GUARD = threading.Lock()
+    _ACTION_LOCKS: dict[str, threading.Lock] = {}
+
+    @classmethod
+    def _get_action_lock(cls, action_id: str) -> threading.Lock:
+        with cls._CONSUME_LOCKS_GUARD:
+            lock = cls._ACTION_LOCKS.get(action_id)
+            if lock is None:
+                lock = threading.Lock()
+                cls._ACTION_LOCKS[action_id] = lock
+            return lock
+
     @staticmethod
     def _verify_and_consume_token(
         db: Session,
@@ -462,12 +476,21 @@ class ProtectedToolExecutor:
         arguments: dict[str, Any],
         user_id: str,
         environment: str,
+        task_id: Optional[str] = None,
     ) -> tuple[ToolDefinition, BaseModel, Optional[str]]:
         if environment != "protected":
             raise SecurityBypassError("ProtectedToolExecutor enforces PACT-only protected execution.")
         if token is None or not isinstance(token, AuthorizedExecutionToken):
             raise SecurityBypassError(
                 f"Blocked direct tool call '{tool_name}': missing PactGateway authorization token."
+            )
+        if token.principal_id and token.principal_id != user_id:
+            raise SecurityBypassError(
+                f"Blocked tool call '{tool_name}': token principal_id does not match user_id."
+            )
+        if token.task_id and task_id is not None and token.task_id != task_id:
+            raise SecurityBypassError(
+                f"Blocked tool call '{tool_name}': token task_id does not match task_id."
             )
 
         args_hash = canonical_arguments_hash(arguments)
@@ -476,6 +499,8 @@ class ProtectedToolExecutor:
             tool_name=tool_name,
             resource_id=resource_id,
             arguments_hash=args_hash,
+            principal_id=user_id,
+            task_id=task_id,
             environment=environment,
         ):
             raise SecurityBypassError(
@@ -488,43 +513,66 @@ class ProtectedToolExecutor:
 
         validated = spec.args_schema.model_validate(arguments)
 
-        # Atomic single-use replay check on AgentAction
-        action = db.get(AgentAction, action_id)
-        if action is None:
-            raise SecurityBypassError(f"Unknown action '{action_id}' cannot consume execution token.")
-        if action.token_consumed_at is not None:
-            raise SecurityBypassError(
-                f"Blocked replay attempt for action '{action_id}': execution token already consumed."
+        # Atomic single-use replay & concurrent duplicate execution check on AgentAction
+        with ProtectedToolExecutor._get_action_lock(action_id):
+            action = db.get(AgentAction, action_id)
+            if action is None:
+                raise SecurityBypassError(f"Unknown action '{action_id}' cannot consume execution token.")
+            if task_id is not None and action.task_id != task_id:
+                raise SecurityBypassError(
+                    f"Blocked tool call '{tool_name}': action '{action_id}' does not belong to task '{task_id}'."
+                )
+            if action.token_consumed_at is not None or action.execution_status == "EXECUTED":
+                raise SecurityBypassError(
+                    f"Blocked replay attempt for action '{action_id}': execution token already consumed."
+                )
+
+            # TOCTOU ReBAC revalidation right before credential release
+            user = db.get(User, user_id)
+            if user is None:
+                raise SecurityBypassError("Principal user no longer exists.")
+
+            token_owner_id: Optional[str] = user_id
+            if spec.resource_type in ("google_doc", "google_sheet", "drive_folder") and resource_id not in (
+                "NEW_SHEET",
+                "NEW_DOC",
+                "DRIVE_ROOT",
+                "DRIVE_SEARCH",
+            ):
+                req_rel = "editor" if spec.is_write else "viewer"
+                rebac = resolve_access(
+                    db,
+                    user=user,
+                    required_relation=req_rel,
+                    object_type=spec.resource_type,
+                    object_id=resource_id,
+                )
+                if not rebac.allowed:
+                    raise SecurityBypassError(f"TOCTOU ReBAC revalidation failed: {rebac.explanation}")
+                if rebac.effective_owner_user_id:
+                    token_owner_id = rebac.effective_owner_user_id
+
+            updated_rows = (
+                db.query(AgentAction)
+                .filter(
+                    AgentAction.id == action_id,
+                    AgentAction.token_consumed_at.is_(None),
+                    AgentAction.execution_status != "EXECUTED",
+                )
+                .update(
+                    {
+                        AgentAction.token_consumed_at: utcnow(),
+                        AgentAction.arguments_hash: args_hash,
+                    },
+                    synchronize_session=False,
+                )
             )
-
-        # TOCTOU ReBAC revalidation right before credential release
-        user = db.get(User, user_id)
-        if user is None:
-            raise SecurityBypassError("Principal user no longer exists.")
-
-        token_owner_id: Optional[str] = user_id
-        if spec.resource_type in ("google_doc", "google_sheet", "drive_folder") and resource_id not in (
-            "NEW_SHEET",
-            "NEW_DOC",
-            "DRIVE_ROOT",
-            "DRIVE_SEARCH",
-        ):
-            req_rel = "editor" if spec.is_write else "viewer"
-            rebac = resolve_access(
-                db,
-                user=user,
-                required_relation=req_rel,
-                object_type=spec.resource_type,
-                object_id=resource_id,
-            )
-            if not rebac.allowed:
-                raise SecurityBypassError(f"TOCTOU ReBAC revalidation failed: {rebac.explanation}")
-            if rebac.effective_owner_user_id:
-                token_owner_id = rebac.effective_owner_user_id
-
-        action.token_consumed_at = utcnow()
-        action.arguments_hash = args_hash
-        db.flush()
+            db.flush()
+            if updated_rows != 1:
+                raise SecurityBypassError(
+                    f"Blocked concurrent duplicate execution for action '{action_id}': execution token already consumed."
+                )
+            db.expire(action)
 
         return spec, validated, token_owner_id
 
@@ -596,6 +644,7 @@ class ProtectedToolExecutor:
             arguments=arguments,
             user_id=user_id,
             environment=environment,
+            task_id=task_id,
         )
         access_token = ""
         if spec.required_scopes:
@@ -606,7 +655,8 @@ class ProtectedToolExecutor:
             )
         if spec.sync_adapter is None:
             raise SecurityBypassError(f"Tool '{tool_name}' has no synchronous adapter.")
-        result = spec.sync_adapter(access_token, validated)
+        with gateway_execution_context():
+            result = spec.sync_adapter(access_token, validated)
         cls._post_execute_register(db, spec=spec, result=result, user_id=user_id)
         return result
 
@@ -633,6 +683,7 @@ class ProtectedToolExecutor:
             arguments=arguments,
             user_id=user_id,
             environment=environment,
+            task_id=task_id,
         )
         access_token = ""
         if spec.required_scopes:
@@ -641,11 +692,12 @@ class ProtectedToolExecutor:
                 user_id=token_owner_id or user_id,
                 required_scopes=list(spec.required_scopes),
             )
-        if spec.async_adapter is not None:
-            result = await spec.async_adapter(access_token, validated)
-        elif spec.sync_adapter is not None:
-            result = spec.sync_adapter(access_token, validated)
-        else:
-            raise SecurityBypassError(f"Tool '{tool_name}' has no adapter registered.")
+        with gateway_execution_context():
+            if spec.async_adapter is not None:
+                result = await spec.async_adapter(access_token, validated)
+            elif spec.sync_adapter is not None:
+                result = spec.sync_adapter(access_token, validated)
+            else:
+                raise SecurityBypassError(f"Tool '{tool_name}' has no adapter registered.")
         cls._post_execute_register(db, spec=spec, result=result, user_id=user_id)
         return result

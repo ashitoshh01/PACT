@@ -1,5 +1,5 @@
 from datetime import timedelta
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -26,7 +26,7 @@ from app.schemas.v2 import (
     TeamMemberAddRequest,
     TeamShareRequest,
 )
-from app.security.rbac import check_rbac_capability, get_role_profile
+from app.security.rbac import SENSITIVITY_RANK, check_rbac_capability, get_role_profile
 from app.security.rebac import (
     create_share_request,
     ensure_rebac_tuple,
@@ -42,16 +42,28 @@ from app.security.rebac import (
 
 router = APIRouter(prefix="/access", tags=["access-rebac"])
 
+CONSERVATIVE_DEFAULT_SENSITIVITY = "restricted"
+CONSERVATIVE_FALLBACK_RANK = SENSITIVITY_RANK[CONSERVATIVE_DEFAULT_SENSITIVITY]
+
+
+def _sensitivity_rank(level: Optional[str]) -> int:
+    return SENSITIVITY_RANK.get((level or "").strip().lower(), CONSERVATIVE_FALLBACK_RANK)
+
 
 def _serialize_share_request(db: Session, req: AccessShareRequest) -> dict[str, Any]:
     res = db.get(ResourceRegistry, req.resource_id)
     grantor = db.get(User, req.granted_by_user_id)
+    res_sens = (
+        res.sensitivity
+        if res is not None and res.sensitivity in SENSITIVITY_RANK
+        else CONSERVATIVE_DEFAULT_SENSITIVITY
+    )
     return {
         "id": req.id,
         "resource_id": req.resource_id,
         "resource_title": res.title if res else req.resource_id,
         "resource_type": res.resource_type if res else "unknown",
-        "resource_sensitivity": res.sensitivity if res else "internal",
+        "resource_sensitivity": res_sens,
         "granted_by_user_id": req.granted_by_user_id,
         "granted_by_email": grantor.email if grantor else "unknown",
         "granted_by_name": grantor.display_name if grantor else "Unknown",
@@ -146,15 +158,151 @@ def register_workspace_resource(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    ext_id = payload.external_id.strip()
+    requested_rank = _sensitivity_rank(payload.sensitivity)
+
+    existing_matches = (
+        db.query(ResourceRegistry)
+        .filter(
+            ResourceRegistry.resource_type == payload.resource_type,
+            ResourceRegistry.external_id == ext_id,
+        )
+        .all()
+    )
+    existing_own = next((r for r in existing_matches if r.owner_user_id == current_user.id), None)
+    other_records = [r for r in existing_matches if r.owner_user_id != current_user.id]
+
+    if other_records and current_user.role != "security_admin":
+        highest_other = max(other_records, key=lambda r: _sensitivity_rank(r.sensitivity))
+        if requested_rank < _sensitivity_rank(highest_other.sensitivity):
+            db.add(
+                AuditLog(
+                    user_id=current_user.id,
+                    environment="protected",
+                    event_type="RESOURCE_DOWNGRADE_DENIED",
+                    actor=current_user.email,
+                    resource_type=payload.resource_type,
+                    resource_id=ext_id,
+                    decision="DENY",
+                    risk_score=75,
+                    reason_codes=["UNAUTHORIZED_SENSITIVITY_SHADOWING"],
+                    summary=(
+                        f"Blocked attempt by {current_user.email} to register '{ext_id}' at "
+                        f"'{payload.sensitivity}' below existing '{highest_other.sensitivity}' classification."
+                    ),
+                    context_json={
+                        "external_id": ext_id,
+                        "existing_sensitivity": highest_other.sensitivity,
+                        "requested_sensitivity": payload.sensitivity,
+                        "actor_role": current_user.role,
+                    },
+                )
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cannot register an existing external resource below its established sensitivity classification without security admin authorization.",
+            )
+
+    prev_own_sensitivity = existing_own.sensitivity if existing_own else None
+    if existing_own is not None:
+        old_rank = _sensitivity_rank(existing_own.sensitivity)
+        if requested_rank < old_rank and current_user.role != "security_admin":
+            db.add(
+                AuditLog(
+                    user_id=current_user.id,
+                    environment="protected",
+                    event_type="RESOURCE_DOWNGRADE_DENIED",
+                    actor=current_user.email,
+                    resource_type=existing_own.resource_type,
+                    resource_id=existing_own.external_id,
+                    decision="DENY",
+                    risk_score=80,
+                    reason_codes=["UNAUTHORIZED_SENSITIVITY_DOWNGRADE"],
+                    summary=(
+                        f"Blocked sensitivity downgrade via re-registration of '{existing_own.title}' "
+                        f"from '{existing_own.sensitivity}' to '{payload.sensitivity}' by {current_user.email}."
+                    ),
+                    context_json={
+                        "resource_id": existing_own.id,
+                        "external_id": existing_own.external_id,
+                        "previous_sensitivity": existing_own.sensitivity,
+                        "requested_sensitivity": payload.sensitivity,
+                        "actor_role": current_user.role,
+                    },
+                )
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only an authorized security admin can downgrade resource sensitivity.",
+            )
+
     reg = register_resource(
         db,
         owner_user_id=current_user.id,
-        external_id=payload.external_id.strip(),
+        external_id=ext_id,
         resource_type=payload.resource_type,
         title=payload.title.strip(),
         sensitivity=payload.sensitivity,
         web_view_link=payload.web_view_link,
     )
+
+    if existing_own is None:
+        db.add(
+            AuditLog(
+                user_id=current_user.id,
+                environment="protected",
+                event_type="RESOURCE_CLASSIFIED",
+                actor=current_user.email,
+                resource_type=reg.resource_type,
+                resource_id=reg.external_id,
+                decision="ALLOW",
+                risk_score=10,
+                reason_codes=["RESOURCE_SENSITIVITY_INITIALIZED"],
+                summary=f"Registered '{reg.title}' with sensitivity '{reg.sensitivity}'.",
+                context_json={
+                    "resource_id": reg.id,
+                    "external_id": reg.external_id,
+                    "sensitivity": reg.sensitivity,
+                    "actor_role": current_user.role,
+                },
+            )
+        )
+    elif requested_rank != _sensitivity_rank(prev_own_sensitivity):
+        reg.sensitivity = payload.sensitivity
+        reg.updated_at = utcnow()
+        direction = "increase" if requested_rank > _sensitivity_rank(prev_own_sensitivity) else "decrease"
+        db.add(
+            AuditLog(
+                user_id=current_user.id,
+                environment="protected",
+                event_type="RESOURCE_RECLASSIFIED",
+                actor=current_user.email,
+                resource_type=reg.resource_type,
+                resource_id=reg.external_id,
+                decision="ALLOW",
+                risk_score=25 if direction == "decrease" else 15,
+                reason_codes=[
+                    "RESOURCE_SENSITIVITY_INCREASED"
+                    if direction == "increase"
+                    else "RESOURCE_SENSITIVITY_DOWNGRADED"
+                ],
+                summary=(
+                    f"Reclassified '{reg.title}' from '{prev_own_sensitivity}' "
+                    f"to '{payload.sensitivity}' via resource registration."
+                ),
+                context_json={
+                    "resource_id": reg.id,
+                    "external_id": reg.external_id,
+                    "previous_sensitivity": prev_own_sensitivity,
+                    "new_sensitivity": payload.sensitivity,
+                    "direction": direction,
+                    "actor_role": current_user.role,
+                },
+            )
+        )
+
     db.commit()
     db.refresh(reg)
     return {
@@ -177,8 +325,79 @@ def update_resource_sensitivity(
     res = db.get(ResourceRegistry, resource_id)
     if res is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
+
+    previous_sensitivity = (
+        res.sensitivity if res.sensitivity in SENSITIVITY_RANK else CONSERVATIVE_DEFAULT_SENSITIVITY
+    )
+    old_rank = _sensitivity_rank(res.sensitivity)
+    new_rank = _sensitivity_rank(payload.sensitivity)
+
     if res.owner_user_id != current_user.id and current_user.role != "security_admin":
+        db.add(
+            AuditLog(
+                user_id=current_user.id,
+                environment="protected",
+                event_type="RESOURCE_RECLASSIFY_DENIED",
+                actor=current_user.email,
+                resource_type=res.resource_type,
+                resource_id=res.external_id,
+                decision="DENY",
+                risk_score=70,
+                reason_codes=["NOT_OWNER_OR_ADMIN"],
+                summary=(
+                    f"Blocked unauthorized reclassification of '{res.title}' "
+                    f"to '{payload.sensitivity}' by {current_user.email}."
+                ),
+                context_json={
+                    "resource_id": res.id,
+                    "external_id": res.external_id,
+                    "previous_sensitivity": previous_sensitivity,
+                    "requested_sensitivity": payload.sensitivity,
+                    "actor_role": current_user.role,
+                },
+            )
+        )
+        db.commit()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only owner or security admin can reclassify.")
+
+    if new_rank < old_rank and current_user.role != "security_admin":
+        db.add(
+            AuditLog(
+                user_id=current_user.id,
+                environment="protected",
+                event_type="RESOURCE_DOWNGRADE_DENIED",
+                actor=current_user.email,
+                resource_type=res.resource_type,
+                resource_id=res.external_id,
+                decision="DENY",
+                risk_score=80,
+                reason_codes=["UNAUTHORIZED_SENSITIVITY_DOWNGRADE"],
+                summary=(
+                    f"Blocked sensitivity downgrade of '{res.title}' from '{previous_sensitivity}' "
+                    f"to '{payload.sensitivity}' by {current_user.email} (role={current_user.role})."
+                ),
+                context_json={
+                    "resource_id": res.id,
+                    "external_id": res.external_id,
+                    "previous_sensitivity": previous_sensitivity,
+                    "requested_sensitivity": payload.sensitivity,
+                    "actor_role": current_user.role,
+                },
+            )
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an authorized security admin can downgrade resource sensitivity.",
+        )
+
+    direction = "increase" if new_rank > old_rank else ("decrease" if new_rank < old_rank else "unchanged")
+    reason_code = (
+        "RESOURCE_SENSITIVITY_INCREASED"
+        if direction == "increase"
+        else ("RESOURCE_SENSITIVITY_DOWNGRADED" if direction == "decrease" else "RESOURCE_SENSITIVITY_UNCHANGED")
+    )
+
     res.sensitivity = payload.sensitivity
     res.updated_at = utcnow()
     db.add(
@@ -190,10 +409,17 @@ def update_resource_sensitivity(
             resource_type=res.resource_type,
             resource_id=res.external_id,
             decision="ALLOW",
-            risk_score=15,
-            reason_codes=["RESOURCE_SENSITIVITY_UPDATED"],
-            summary=f"Set sensitivity of '{res.title}' to '{payload.sensitivity}'.",
-            context_json={"sensitivity": payload.sensitivity},
+            risk_score=25 if direction == "decrease" else 15,
+            reason_codes=[reason_code],
+            summary=f"Changed sensitivity of '{res.title}' from '{previous_sensitivity}' to '{payload.sensitivity}'.",
+            context_json={
+                "resource_id": res.id,
+                "external_id": res.external_id,
+                "previous_sensitivity": previous_sensitivity,
+                "new_sensitivity": payload.sensitivity,
+                "direction": direction,
+                "actor_role": current_user.role,
+            },
         )
     )
     db.commit()
@@ -303,6 +529,21 @@ def create_team(
     db.add(team)
     db.flush()
     db.add(TeamMembership(team_id=team.id, user_id=current_user.id, team_role="lead"))
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            environment="protected",
+            event_type="TEAM_CREATED",
+            actor=current_user.email,
+            resource_type="team",
+            resource_id=team.id,
+            decision="ALLOW",
+            risk_score=10,
+            reason_codes=["TEAM_CREATED"],
+            summary=f"{current_user.email} created team '{team.name}'.",
+            context_json={"team_id": team.id, "department": team.department},
+        )
+    )
     db.commit()
     db.refresh(team)
     return {"id": team.id, "name": team.name, "department": team.department}
@@ -334,6 +575,21 @@ def add_team_member(
         db.add(TeamMembership(team_id=team.id, user_id=target.id, team_role=payload.team_role))
     else:
         existing.team_role = payload.team_role
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            environment="protected",
+            event_type="TEAM_MEMBER_ADDED",
+            actor=current_user.email,
+            resource_type="team",
+            resource_id=team.id,
+            decision="ALLOW",
+            risk_score=15,
+            reason_codes=["TEAM_MEMBERSHIP_UPDATED"],
+            summary=f"{current_user.email} added {target.email} to team '{team.name}' as '{payload.team_role}'.",
+            context_json={"team_id": team.id, "target_user_id": target.id, "team_role": payload.team_role},
+        )
+    )
     db.commit()
     return {"team_id": team.id, "user_id": target.id, "email": target.email, "team_role": payload.team_role}
 
@@ -354,6 +610,13 @@ def share_resource_with_team(
     if res.owner_user_id != current_user.id and current_user.role != "security_admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only resource owner can grant team access.")
 
+    caller_profile = get_role_profile(db, current_user.role)
+    if _sensitivity_rank(res.sensitivity) > _sensitivity_rank(caller_profile.max_sensitivity) and current_user.role != "security_admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot share resource above your role sensitivity ceiling.",
+        )
+
     expires_at = utcnow() + timedelta(hours=payload.expires_in_hours) if payload.expires_in_hours else None
     tup = ensure_rebac_tuple(
         db,
@@ -364,6 +627,21 @@ def share_resource_with_team(
         object_id=res.external_id,
         granted_by_user_id=current_user.id,
         expires_at=expires_at,
+    )
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            environment="protected",
+            event_type="TEAM_RESOURCE_SHARED",
+            actor=current_user.email,
+            resource_type=res.resource_type,
+            resource_id=res.external_id,
+            decision="ALLOW",
+            risk_score=20,
+            reason_codes=["TEAM_REBAC_GRANTED"],
+            summary=f"{current_user.email} granted {payload.relation} access on '{res.title}' to team '{team.name}'.",
+            context_json={"team_id": team.id, "tuple_id": tup.id, "relation": payload.relation},
+        )
     )
     db.commit()
     return {"tuple_id": tup.id, "team_id": team.id, "resource": res.external_id, "relation": payload.relation}
@@ -393,7 +671,11 @@ def check_permission_path(
         return {"allowed": False, "reason_code": "UNKNOWN_TOOL", "explanation": f"Unknown tool '{payload.tool_name}'."}
 
     res = resolve_resource_record(db, object_type="any", object_id=payload.resource_id.strip(), user_id=target_user.id)
-    sensitivity = res.sensitivity if res else spec.base_sensitivity
+    sensitivity = (
+        res.sensitivity
+        if res is not None and res.sensitivity in SENSITIVITY_RANK
+        else CONSERVATIVE_DEFAULT_SENSITIVITY
+    )
     obj_type = res.resource_type if res else spec.resource_type
     obj_id = res.external_id if res else payload.resource_id.strip()
 

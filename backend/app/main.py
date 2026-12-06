@@ -32,6 +32,7 @@ from app.services.automation_service import (
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    get_settings().validate_production_security()
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         sync_system_definitions(db)

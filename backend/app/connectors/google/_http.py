@@ -2,6 +2,8 @@ from typing import Any, Optional
 
 import httpx
 
+from app.security.contracts import require_gateway_execution
+
 
 async def google_api_request_async(
     method: str,
@@ -12,6 +14,7 @@ async def google_api_request_async(
     json_body: Optional[dict[str, Any]] = None,
     timeout: float = 20.0,
 ) -> dict[str, Any]:
+    require_gateway_execution(f"google_api_request_async:{method}")
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.request(
             method,
@@ -40,6 +43,7 @@ def google_api_request_sync(
     json_body: Optional[dict[str, Any]] = None,
     timeout: float = 20.0,
 ) -> dict[str, Any]:
+    require_gateway_execution(f"google_api_request_sync:{method}")
     with httpx.Client(timeout=timeout) as client:
         resp = client.request(
             method,

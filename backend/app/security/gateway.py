@@ -37,12 +37,26 @@ class PactGateway:
         human_approved: bool = False,
     ) -> tuple[SecurityDecision, Optional[AuthorizedExecutionToken], GatewayEvaluation]:
         try:
-            evaluation = evaluate_policies(
-                db,
-                request,
-                user=user,
-                human_approved=human_approved,
-            )
+            if request.task_id != task.id or request.principal_id != user.id:
+                args_hash = canonical_arguments_hash(request.arguments)
+                evaluation = GatewayEvaluation(
+                    decision="DENY",
+                    risk_score=100,
+                    risk_factors=[RiskFactor("ActionRequest task/principal mismatch", 100)],
+                    reason_codes=["CONTRACT_BINDING_MISMATCH", "FAIL_CLOSED_DEFAULT_DENY"],
+                    explanation="ActionRequest task_id or principal_id does not match authenticated task context.",
+                    policy_ids=["POLICY_TASK_SCOPE"],
+                    arguments_hash=args_hash,
+                    resource_type="task",
+                    resource_id=task.id,
+                )
+            else:
+                evaluation = evaluate_policies(
+                    db,
+                    request,
+                    user=user,
+                    human_approved=human_approved,
+                )
         except Exception as exc:
             args_hash = canonical_arguments_hash(request.arguments)
             evaluation = GatewayEvaluation(
@@ -120,6 +134,8 @@ class PactGateway:
                 tool_name=request.tool_name,
                 resource_id=evaluation.resource_id,
                 arguments_hash=evaluation.arguments_hash,
+                principal_id=user.id,
+                task_id=task.id,
                 environment="protected",
                 policy_version=evaluation.policy_version,
             )

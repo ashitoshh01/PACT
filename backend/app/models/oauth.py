@@ -31,3 +31,18 @@ class OAuthConnection(Base):
         UniqueConstraint("user_id", "provider", name="uq_oauth_connections_user_provider"),
         Index("ix_oauth_connections_user_status", "user_id", "status"),
     )
+
+
+class OAuthStateNonce(Base):
+    """Single-use OAuth state nonce store for replay prevention."""
+
+    __tablename__ = "oauth_state_nonces"
+
+    nonce: Mapped[str] = mapped_column(String(128), primary_key=True)
+    flow: Mapped[str] = mapped_column(String(64), nullable=False, default="login")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_oauth_state_nonces_expires", "expires_at"),
+    )

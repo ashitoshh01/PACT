@@ -23,6 +23,7 @@ from app.security.containment import enable_task_containment
 from app.security.contracts import ActionRequest
 from app.security.data_inspector import inspect_untrusted_text
 from app.security.gateway import PactGateway
+from app.security.intent_contract import create_authorized_amendment
 from app.security.rbac import get_role_profile
 from app.security.rebac import resolve_resource_record
 from app.services.event_service import emit_event
@@ -119,6 +120,25 @@ def _extract_resource_id(tool_name: str, args: dict[str, Any], user_email: str) 
     )
 
 
+_SENDER_EMAIL_DOMAIN_RE = re.compile(
+    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})"
+)
+_SENSITIVITY_RANKS = {
+    "public": 0,
+    "internal": 1,
+    "confidential": 2,
+    "highly_confidential": 3,
+    "restricted": 4,
+}
+
+
+def _extract_exact_sender_domain(sender: str) -> Optional[str]:
+    matches = _SENDER_EMAIL_DOMAIN_RE.findall(sender or "")
+    if not matches:
+        return None
+    return matches[-1].strip().lower()
+
+
 def _record_step_provenance(
     db: Session,
     *,
@@ -128,53 +148,72 @@ def _record_step_provenance(
     parent_data_ids: list[str],
     user_email: str,
 ) -> tuple[DataProvenanceRecord, bool]:
-    """Create a typed DataProvenanceRecord for a step output and detect untrusted content."""
+    """Create a typed DataProvenanceRecord preserving parent lineage, sensitivity, untrusted labels, and destinations."""
     tainted = False
     trust_label = "TRUSTED_INTERNAL"
     classification = "internal"
     source_type = step.connector_name
     source_id = step.step_key
 
+    # 1. Always inherit trust_label and max sensitivity from parent provenance records (prevent automatic trust elevation)
+    if parent_data_ids:
+        parents = (
+            db.query(DataProvenanceRecord)
+            .filter(DataProvenanceRecord.id.in_(parent_data_ids))
+            .all()
+        )
+        for p in parents:
+            if p.trust_label == "UNTRUSTED_EXTERNAL":
+                trust_label = "UNTRUSTED_EXTERNAL"
+                tainted = True
+            if _SENSITIVITY_RANKS.get(p.classification, 4) > _SENSITIVITY_RANKS.get(classification, 1):
+                classification = p.classification
+
+    # 2. Tool-specific provenance, exact sender-domain validation, and outbound destination tracking
     if step.tool_name in ("gmail.search_messages", "gmail.read_thread"):
         messages = result.get("messages", [])
-        user_domain = user_email.split("@")[-1].lower()
+        user_domain = user_email.strip().lower().split("@")[-1]
         for msg in messages:
-            sender = str(msg.get("from", "")).lower()
+            sender = str(msg.get("from", "")).strip()
+            sender_domain = _extract_exact_sender_domain(sender)
             body = f"{msg.get('subject', '')}\n{msg.get('body', '')}"
-            if user_domain not in sender:
+            if not sender_domain or sender_domain != user_domain:
                 trust_label = "UNTRUSTED_EXTERNAL"
             if inspect_untrusted_text(body)["tainted"]:
                 trust_label = "UNTRUSTED_EXTERNAL"
                 tainted = True
         source_type = "gmail"
         source_id = str(result.get("query") or result.get("thread_id") or "gmail")
-    elif step.tool_name in ("docs.read_doc", "sheets.read_range"):
-        ext_id = str(result.get("document_id") or result.get("spreadsheet_id") or "")
-        reg = resolve_resource_record(db, object_type="any", object_id=ext_id, user_id=task.user_id)
-        if reg:
-            classification = reg.sensitivity
-            if reg.external_untrusted_source:
-                trust_label = "UNTRUSTED_EXTERNAL"
-                tainted = True
-        content_txt = str(result.get("content") or "")
-        if content_txt and inspect_untrusted_text(content_txt)["tainted"]:
+    elif step.tool_name in ("gmail.send_message", "gmail.create_draft"):
+        source_type = "gmail_outbound"
+        to_dest = str(result.get("to") or (step.arguments or {}).get("to") or "").strip().lower()
+        source_id = f"to:{to_dest}" if to_dest else step.step_key
+    elif step.tool_name in ("docs.read_doc", "sheets.read_range", "docs.create_doc", "docs.append_doc", "sheets.create_spreadsheet", "sheets.append_rows", "sheets.update_range"):
+        ext_id = str(
+            result.get("document_id")
+            or result.get("spreadsheet_id")
+            or (step.arguments or {}).get("document_id")
+            or (step.arguments or {}).get("spreadsheet_id")
+            or ""
+        )
+        if ext_id:
+            reg = resolve_resource_record(db, object_type="any", object_id=ext_id, user_id=task.user_id)
+            if reg:
+                if _SENSITIVITY_RANKS.get(reg.sensitivity, 4) > _SENSITIVITY_RANKS.get(classification, 1):
+                    classification = reg.sensitivity
+                if reg.external_untrusted_source:
+                    trust_label = "UNTRUSTED_EXTERNAL"
+                    tainted = True
+        content_to_scan = result.get("content") if result.get("content") is not None else result.get("values")
+        if content_to_scan and inspect_untrusted_text(content_to_scan)["tainted"]:
             trust_label = "UNTRUSTED_EXTERNAL"
             tainted = True
         source_id = ext_id or step.step_key
     elif step.tool_name.startswith("transform."):
         source_type = "transform"
-        if parent_data_ids:
-            parents = (
-                db.query(DataProvenanceRecord)
-                .filter(DataProvenanceRecord.id.in_(parent_data_ids))
-                .all()
-            )
-            if any(p.trust_label == "UNTRUSTED_EXTERNAL" for p in parents):
-                trust_label = "UNTRUSTED_EXTERNAL"
-            ranks = {"public": 0, "internal": 1, "confidential": 2, "highly_confidential": 3, "restricted": 4}
-            for p in parents:
-                if ranks.get(p.classification, 1) > ranks.get(classification, 1):
-                    classification = p.classification
+        if inspect_untrusted_text(result)["tainted"]:
+            trust_label = "UNTRUSTED_EXTERNAL"
+            tainted = True
 
     rec = DataProvenanceRecord(
         task_id=task.id,
@@ -183,7 +222,7 @@ def _record_step_provenance(
         source_id=source_id[:255],
         trust_label=trust_label,
         classification=classification,
-        parent_data_ids=parent_data_ids,
+        parent_data_ids=list(dict.fromkeys(parent_data_ids)),
     )
     db.add(rec)
     db.flush()
@@ -720,15 +759,28 @@ async def run_task_to_completion(
         next_step.output_json = result
         step_outputs[next_step.step_key] = result
 
-        # Track newly created resource IDs inside contract so later steps in same task can append/update them
+        # Track newly created resource IDs via signed amendment without mutating frozen TaskIntentContract
         created_ext_id = result.get("spreadsheet_id") or result.get("document_id")
         if created_ext_id and next_step.tool_name in ("sheets.create_spreadsheet", "docs.create_doc"):
-            contract = dict(task.intent_contract_json or {})
-            created_list = list(contract.get("created_resources") or [])
-            if created_ext_id not in created_list:
-                created_list.append(created_ext_id)
-                contract["created_resources"] = created_list
-                task.intent_contract_json = contract
+            existing_amendments = list(task.contract_amendments_json or [])
+            already_tracked = any(
+                isinstance(a, dict) and a.get("added_resource_id") == created_ext_id
+                for a in existing_amendments
+            )
+            if not already_tracked and task.intent_contract_json:
+                existing_amendments.append(
+                    create_authorized_amendment(
+                        contract=task.intent_contract_json,
+                        task_id=task.id,
+                        approved_by="system:task_execution",
+                        approved_by_user_id=user.id,
+                        action_id=action.id,
+                        amendment_type="task_created_resource",
+                        added_resource_id=created_ext_id,
+                        comment=f"Created by {next_step.tool_name}",
+                    )
+                )
+                task.contract_amendments_json = existing_amendments
 
         prov_rec, step_tainted = _record_step_provenance(
             db,

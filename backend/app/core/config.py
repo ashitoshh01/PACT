@@ -30,6 +30,7 @@ class Settings(BaseSettings):
 
     APP_NAME: str = "PACT"
     APP_VERSION: str = "2.0.0"
+    APP_ENV: str = "development"
     API_PREFIX: str = "/api/v1"
 
     DATABASE_URL: str = "postgresql+psycopg://pact:pact_dev_password@localhost:5436/pact"
@@ -69,6 +70,24 @@ class Settings(BaseSettings):
     RATE_LIMIT_ENABLED: bool = True
     STATIC_FRONTEND_DIR: str = ""
     AUTOMATION_SCHEDULER_ENABLED: bool = True
+
+    @property
+    def is_production(self) -> bool:
+        return self.APP_ENV.strip().lower() in ("production", "prod")
+
+    def validate_production_security(self) -> None:
+        """Fail closed if production is missing dedicated encryption or signing keys."""
+        if not self.is_production:
+            return
+        default_secrets = {
+            "",
+            "local-pact-development-secret-key-at-least-32-chars",
+            "change-me-local-pact-development-secret-key-at-least-32-chars",
+        }
+        if self.SECRET_KEY.strip() in default_secrets or len(self.SECRET_KEY.strip()) < 32:
+            raise RuntimeError("Production requires a dedicated SECRET_KEY of at least 32 characters.")
+        if len(self.OAUTH_ENCRYPTION_KEY.strip()) < 32:
+            raise RuntimeError("Production requires a dedicated OAUTH_ENCRYPTION_KEY of at least 32 characters.")
 
     @property
     def effective_primary_llm(self) -> str:

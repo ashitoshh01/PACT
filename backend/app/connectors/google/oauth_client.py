@@ -3,17 +3,20 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import re
 import secrets
+import threading
 from typing import Any, Optional
 import urllib.parse
 
 from cryptography.fernet import Fernet, InvalidToken
 import httpx
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models.common import utcnow
-from app.models.oauth import OAuthConnection
+from app.models.oauth import OAuthConnection, OAuthStateNonce
 
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -41,10 +44,37 @@ WORKSPACE_SCOPES = [
 ]
 
 
+ALLOWED_GOOGLE_SCOPES = frozenset(WORKSPACE_SCOPES)
+_USED_OAUTH_NONCES_LOCK = threading.Lock()
+_USED_OAUTH_NONCES: dict[str, int] = {}
+
+_SECRET_REDACT_PATTERNS = (
+    re.compile(r"ya29\.[A-Za-z0-9._-]+"),
+    re.compile(r"1//[A-Za-z0-9._-]+"),
+    re.compile(r"(Bearer\s+)[A-Za-z0-9._-]+", re.IGNORECASE),
+    re.compile(r'("(?:access_token|refresh_token|client_secret)"\s*:\s*")[^"]+(")', re.IGNORECASE),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Redact OAuth access/refresh tokens and client secrets from logs or error strings."""
+    out = str(text or "")
+    for pat in _SECRET_REDACT_PATTERNS:
+        if pat.groups >= 2:
+            out = pat.sub(r"\1[REDACTED]\2", out)
+        elif pat.groups == 1:
+            out = pat.sub(r"\1[REDACTED]", out)
+        else:
+            out = pat.sub("[REDACTED_TOKEN]", out)
+    return out
+
+
 def _get_fernet() -> Fernet:
-    """Resolve Fernet cipher using OAUTH_ENCRYPTION_KEY or deterministic key derived from SECRET_KEY."""
+    """Resolve Fernet cipher using OAUTH_ENCRYPTION_KEY (required in production)."""
     settings = get_settings()
     raw_key = settings.OAUTH_ENCRYPTION_KEY.strip()
+    if settings.is_production and not raw_key:
+        raise RuntimeError("OAUTH_ENCRYPTION_KEY must be configured in production.")
     if raw_key:
         try:
             return Fernet(raw_key.encode("utf-8"))
@@ -83,7 +113,13 @@ def sign_oauth_state(payload: dict[str, Any]) -> str:
     return f"{raw}.{sig}"
 
 
-def verify_oauth_state(state: str, *, max_age_seconds: int = 900) -> dict[str, Any]:
+def verify_oauth_state(
+    state: str,
+    *,
+    db: Optional[Session] = None,
+    expected_flow: Optional[str] = None,
+    max_age_seconds: int = 900,
+) -> dict[str, Any]:
     settings = get_settings()
     if "." not in state:
         raise ValueError("Malformed OAuth state parameter")
@@ -92,10 +128,42 @@ def verify_oauth_state(state: str, *, max_age_seconds: int = 900) -> dict[str, A
     if not hmac.compare_digest(sig, expected):
         raise ValueError("Invalid OAuth state signature")
     data = json.loads(base64.urlsafe_b64decode(raw.encode("utf-8")).decode("utf-8"))
+    if expected_flow is not None and data.get("flow") != expected_flow:
+        raise ValueError("Invalid OAuth state flow")
+    nonce = str(data.get("nonce") or "").strip()
+    if not nonce:
+        raise ValueError("Missing OAuth state nonce")
+
     issued = int(data.get("iat", 0))
     now_ts = int(datetime.now(timezone.utc).timestamp())
-    if now_ts - issued > max_age_seconds:
+    if issued > now_ts + 60 or now_ts - issued > max_age_seconds:
         raise ValueError("OAuth state expired")
+
+    if db is not None:
+        now_dt = utcnow()
+        db.query(OAuthStateNonce).filter(OAuthStateNonce.expires_at <= now_dt).delete(synchronize_session=False)
+        db.add(
+            OAuthStateNonce(
+                nonce=nonce,
+                flow=str(data.get("flow") or "unknown")[:64],
+                expires_at=now_dt + timedelta(seconds=max_age_seconds),
+            )
+        )
+        try:
+            db.flush()
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise ValueError("OAuth state has already been used (replay rejected)") from exc
+    else:
+        with _USED_OAUTH_NONCES_LOCK:
+            expired_keys = [k for k, exp in _USED_OAUTH_NONCES.items() if exp <= now_ts]
+            for k in expired_keys:
+                _USED_OAUTH_NONCES.pop(k, None)
+            if nonce in _USED_OAUTH_NONCES:
+                raise ValueError("OAuth state has already been used (replay rejected)")
+            _USED_OAUTH_NONCES[nonce] = now_ts + max_age_seconds
+
     return data
 
 
@@ -308,6 +376,12 @@ async def get_valid_google_access_token_async(
 
     new_access = data["access_token"]
     conn.encrypted_access_token = encrypt_token(new_access)
+    if data.get("refresh_token"):
+        conn.encrypted_refresh_token = encrypt_token(data["refresh_token"])
+    if data.get("scope"):
+        rotated_scopes = [s.strip() for s in str(data["scope"]).split() if s.strip() in ALLOWED_GOOGLE_SCOPES]
+        if rotated_scopes:
+            conn.granted_scopes = list(dict.fromkeys(rotated_scopes))
     conn.token_expires_at = utcnow() + timedelta(seconds=int(data.get("expires_in", 3600)))
     conn.status = "CONNECTED"
     conn.updated_at = utcnow()
@@ -362,6 +436,12 @@ def get_valid_google_access_token_sync(
 
     new_access = data["access_token"]
     conn.encrypted_access_token = encrypt_token(new_access)
+    if data.get("refresh_token"):
+        conn.encrypted_refresh_token = encrypt_token(data["refresh_token"])
+    if data.get("scope"):
+        rotated_scopes = [s.strip() for s in str(data["scope"]).split() if s.strip() in ALLOWED_GOOGLE_SCOPES]
+        if rotated_scopes:
+            conn.granted_scopes = list(dict.fromkeys(rotated_scopes))
     conn.token_expires_at = utcnow() + timedelta(seconds=int(data.get("expires_in", 3600)))
     conn.status = "CONNECTED"
     conn.updated_at = utcnow()
