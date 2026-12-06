@@ -49,9 +49,9 @@ class Settings(BaseSettings):
     GOOGLE_LOGIN_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/google/callback"
     GOOGLE_CONNECT_REDIRECT_URI: str = "http://localhost:8000/api/v1/connectors/google/callback"
 
-    # Multi-provider LLM chain (Ollama primary -> Gemini / OpenAI fallback)
-    PRIMARY_LLM_PROVIDER: str = "ollama"
-    FALLBACK_LLM_PROVIDER: str = "gemini"
+    # Multi-provider LLM chain (Gemini primary -> Ollama / OpenAI fallback)
+    PRIMARY_LLM_PROVIDER: str = "gemini"
+    FALLBACK_LLM_PROVIDER: str = "ollama"
     LLM_PROVIDER: str = ""
     GPT_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
@@ -59,11 +59,11 @@ class Settings(BaseSettings):
     OPENAI_MODEL: str = "gpt-4o-mini"
     OPENAI_TIMEOUT_SECONDS: float = 30.0
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_TIMEOUT_SECONDS: float = 30.0
     OLLAMA_BASE_URL: str = "http://localhost:11434"
-    OLLAMA_MODEL: str = "qwen2.5:7b"
-    OLLAMA_TIMEOUT_SECONDS: float = 25.0
+    OLLAMA_MODEL: str = "qwen2.5:3b"
+    OLLAMA_TIMEOUT_SECONDS: float = 60.0
 
     DEMO_STEP_DELAY_SECONDS: float = 0.25
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
@@ -95,7 +95,7 @@ class Settings(BaseSettings):
         legacy = self.LLM_PROVIDER.strip().lower()
         if legacy:
             return legacy
-        return self.PRIMARY_LLM_PROVIDER.strip().lower() or "ollama"
+        return self.PRIMARY_LLM_PROVIDER.strip().lower() or "gemini"
 
     @property
     def effective_fallback_llm(self) -> str:

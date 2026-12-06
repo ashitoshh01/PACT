@@ -27,7 +27,7 @@ DB_PASS="${POSTGRES_PASSWORD:-pact_dev_password}"
 DB_NAME="${POSTGRES_DB:-pact}"
 DB_PORT="${POSTGRES_HOST_PORT:-5436}"
 
-export DATABASE_URL="postgresql+psycopg://${DB_USER}:${DB_PASS}@127.0.0.1:${DB_PORT}/${DB_NAME}"
+export DATABASE_URL="${DATABASE_URL:-postgresql+psycopg://${DB_USER}:${DB_PASS}@127.0.0.1:${DB_PORT}/${DB_NAME}}"
 export OLLAMA_BASE_URL="http://127.0.0.1:11434"
 
 ensure_backend_venv() {

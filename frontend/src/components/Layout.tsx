@@ -4,6 +4,7 @@ import {
   Bell,
   Check,
   CheckCheck,
+  ChevronRight,
   Clock,
   Cpu,
   Edit3,
@@ -74,6 +75,7 @@ export function Layout() {
   } = useAuth()
   const [bellOpen, setBellOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [editingConvId, setEditingConvId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
@@ -167,14 +169,25 @@ export function Layout() {
               <div className="text-[10px] text-slate-400">4D Protected Agent</div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(false)}
-            className="lg:hidden rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
-            aria-label="Close sidebar"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(true)}
+              className="hidden lg:inline-flex rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition-colors"
+              aria-label="Collapse sidebar"
+              title="Collapse sidebar"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              className="lg:hidden rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+              aria-label="Close sidebar"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         <button
@@ -401,7 +414,28 @@ export function Layout() {
   return (
     <div className="h-screen w-full overflow-hidden bg-[#F8FAFC] text-slate-900 flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-72 shrink-0 h-full">{sidebarContent}</aside>
+      <div className="relative hidden lg:flex h-full shrink-0">
+        <aside
+          className={cn(
+            'h-full overflow-hidden transition-all duration-300 ease-in-out',
+            sidebarCollapsed ? 'w-0' : 'w-72',
+          )}
+        >
+          <div className="h-full w-72">{sidebarContent}</div>
+        </aside>
+
+        {sidebarCollapsed && (
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed(false)}
+            aria-label="Open sidebar"
+            title="Open sidebar"
+            className="group absolute left-0 top-1/2 -translate-y-1/2 z-30 flex h-12 w-6 items-center justify-center rounded-r-xl border border-l-0 border-slate-200 bg-white/95 text-slate-500 shadow-md backdrop-blur-sm transition-all hover:w-7 hover:border-blue-200 hover:bg-blue-50 hover:text-[#2563EB]"
+          >
+            <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+          </button>
+        )}
+      </div>
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (

@@ -298,7 +298,8 @@ def format_context_for_llm_planner(context: Optional[dict[str, Any]]) -> str:
         for idx, m in enumerate(gm["messages"][:10], start=1):
             subj = _clean_untrusted_text(str(m.get("subject") or "(no subject)"))
             sender = str(m.get("from") or "Unknown")
-            parts.append(f"  {idx}. From={sender} | Subject={subj}")
+            preview = _first_meaningful_line(str(m.get("body") or m.get("snippet") or ""), 140)
+            parts.append(f"  {idx}. From={sender} | Subject={subj} | Preview={preview}")
     if records.get("drive_files"):
         df = records["drive_files"]
         parts.append(f"\nPreviously Fetched Drive Files ({df['count']} item(s)):")
@@ -306,7 +307,12 @@ def format_context_for_llm_planner(context: Optional[dict[str, Any]]) -> str:
             parts.append(f"  - {f.get('title')} (id={f.get('file_id')}, type={f.get('resource_type')})")
     if records.get("doc_content"):
         dc = records["doc_content"]
-        parts.append(f"\nPreviously Read Doc: '{dc.get('title')}' (id={dc.get('document_id')})")
+        doc_snippet = _clean_untrusted_text(str(dc.get("content") or ""))[:1200]
+        parts.append(f"\nPreviously Read Doc: '{dc.get('title')}' (id={dc.get('document_id')})\nContent Preview: {doc_snippet}")
+    if records.get("sheet_values"):
+        sv = records["sheet_values"]
+        rows_preview = "\n".join(" | ".join(str(c) for c in row[:8]) for row in (sv.get("values") or [])[:10])
+        parts.append(f"\nPreviously Read Sheet: '{sv.get('title')}' (id={sv.get('spreadsheet_id')})\nRows Preview:\n{rows_preview}")
     if context.get("created_artifacts"):
         parts.append("\nPreviously Created Workspace Artifacts:")
         for art in context["created_artifacts"][:5]:

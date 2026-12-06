@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.agent.orchestrator import run_task_to_completion, schedule_task_execution
 from app.agent.planner import build_task_contract_and_catalog
+from app.core.config import get_settings
 from app.models.common import utcnow
 from app.models.security import AuditLog, SecurityDecision
 from app.models.task import AgentAction, Task, TaskStep
@@ -48,6 +49,7 @@ def create_task(
         priority=priority,
         status="QUEUED",
         environment="protected",
+        llm_provider_used=get_settings().effective_primary_llm,
     )
     db.add(task)
     db.flush()

@@ -83,6 +83,7 @@ def build_planner_system_prompt(
         + '  {"records": "{{step_1.output.messages}}"}, {"rows": "{{step_2.output.rows}}", "headers": "{{step_2.output.headers}}"}, {"body": "{{step_3.output.spreadsheet_url}}"}\n'
         + "- Never invent fake resource IDs or hardcoded sample data. Only use exact IDs from Reachable Workspace Resources or outputs bound from earlier steps.\n"
         + "- If Prior Conversation Context is provided and the user asks to retry/repeat or refers to 'it'/'these'/'emails'/'results' (e.g., 'make a google doc of it'), use the prior request or previously fetched records.\n"
+        + "- If the user asks a follow-up question about records already shown in Prior Conversation Context (e.g., 'tell me what are those', 'which one is urgent?') OR sends a conversational/unclear message that does not require calling Gmail/Drive/Docs/Sheets again, plan a single 'transform.summarize_records' step with arguments {\"records\": \"\", \"title\": \"Assistant Response\", \"instructions\": \"<the user question>\"}.\n"
         + "- Note: You cannot grant permissions or share resources; permission management is human-only.\n"
     )
 
@@ -107,6 +108,11 @@ class OllamaProvider(LLMProvider):
         payload: dict[str, Any] = {
             "model": settings.OLLAMA_MODEL,
             "stream": False,
+            "keep_alive": "10m",
+            "options": {
+                "temperature": 0.1 if json_mode else 0.3,
+                "num_ctx": 4096,
+            },
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -535,18 +541,45 @@ def _rule_based_intent_plan(
             ],
         }
 
-    # Pattern 4: Direct summarization of user-supplied text (works without Google Drive)
+    # Pattern 4: Follow-up on prior context or conversational / unrecognized request
+    if conversation_context and conversation_context.get("has_history") and is_followup_reference(prompt):
+        latest_recs = conversation_context.get("latest_records") or {}
+        if latest_recs.get("gmail_messages", {}).get("messages"):
+            followup_records: Any = latest_recs["gmail_messages"]["messages"][:15]
+        elif latest_recs:
+            _, followup_records = format_records_as_document_text(conversation_context)
+        else:
+            followup_records = ""
+        return {
+            "task_title": prompt[:80] or "Follow-up Summary",
+            "priority": "normal",
+            "steps": [
+                {
+                    "step_id": "step_1",
+                    "description": "Review conversation context and answer follow-up",
+                    "tool": "transform.summarize_records",
+                    "arguments": {
+                        "records": followup_records,
+                        "title": "Follow-up Summary",
+                        "instructions": prompt[:300],
+                    },
+                    "input_bindings": {},
+                    "expected_output": "Structured follow-up answer",
+                }
+            ],
+        }
+
     return {
-        "task_title": prompt[:80] or "Agent Task",
+        "task_title": prompt[:80] or "Assistant Response",
         "priority": "normal",
         "steps": [
             {
                 "step_id": "step_1",
-                "description": "Process request via local structured transform",
+                "description": "Analyze request and prepare clear response",
                 "tool": "transform.summarize_records",
-                "arguments": {"records": prompt, "title": "Request Summary"},
+                "arguments": {"records": "", "title": "Assistant Response", "instructions": prompt[:300]},
                 "input_bindings": {},
-                "expected_output": "Summary output",
+                "expected_output": "Helpful plain-language response",
             }
         ],
     }
@@ -639,9 +672,15 @@ class FallbackLLMRouter:
         if not tool_outputs:
             return None
         sys_prompt = (
-            "You are PACT, a helpful workplace AI assistant. Answer the user's request clearly and concisely "
-            "using ONLY the authorized tool outputs below. Include any created Google Doc/Sheet URLs. "
-            "Never fabricate missing records or claim blocked actions succeeded."
+            "You are PACT, a helpful, friendly workplace AI assistant (like ChatGPT). "
+            "Respond in simple, clear, well-structured Markdown so any user can understand easily.\n"
+            "Formatting & Behavior Rules:\n"
+            "- Start with a short 1-sentence plain-English answer or overview.\n"
+            "- When summarizing emails, Drive files, Docs, or Sheets, organize them cleanly using short headings (###) or numbered items with bullet points (e.g., `1. **Subject or Title**` followed by `- From: ...` and `- Takeaway: ...`).\n"
+            "- Ignore raw HTML, CSS, <!DOCTYPE html>, or boilerplate email footers.\n"
+            "- Use ONLY real facts from Authorized tool outputs and Prior Conversation Context; never invent records or claim blocked actions succeeded. Include any created Google Doc/Sheet URLs.\n"
+            "- If the user asks a follow-up question (like 'tell me what are those'), answer it directly using the Prior Conversation Context in simple words.\n"
+            "- If the user's request is unclear or you didn't understand what task they want, NEVER repeat their message back as a summary. Politely say in simple words that you aren't sure what they'd like to do, and give 2-3 clear examples of tasks you can run (checking/summarizing Gmail, reading/creating Google Docs or Sheets, listing Drive files)."
         )
         ctx_block = format_context_for_llm_planner(conversation_context)
         ctx_section = f"{ctx_block}\n\n" if ctx_block else ""
@@ -668,6 +707,7 @@ async def check_llm_status() -> dict[str, Any]:
     gemini_configured = bool(settings.effective_gemini_api_key)
 
     ollama_reachable = False
+    ollama_model_ready = False
     ollama_models: list[str] = []
     if primary != "deterministic":
         try:
@@ -675,17 +715,23 @@ async def check_llm_status() -> dict[str, Any]:
                 resp = await client.get(f"{settings.OLLAMA_BASE_URL.rstrip('/')}/api/tags")
                 if resp.status_code == 200:
                     ollama_reachable = True
-                    ollama_models = [m.get("name", "") for m in resp.json().get("models", [])]
+                    ollama_models = [m.get("name", "") for m in resp.json().get("models", []) if m.get("name")]
+                    target = settings.OLLAMA_MODEL
+                    ollama_model_ready = any(
+                        m == target or (":" not in target and m == f"{target}:latest")
+                        for m in ollama_models
+                    )
         except Exception:
             ollama_reachable = False
+            ollama_model_ready = False
 
-    if primary == "ollama" and ollama_reachable:
+    if primary == "ollama" and ollama_reachable and ollama_model_ready:
         active_mode, active_model = "ollama", settings.OLLAMA_MODEL
     elif (primary == "gemini" or fallback == "gemini") and gemini_configured:
         active_mode, active_model = "gemini", settings.GEMINI_MODEL
     elif (primary in ("openai", "gpt") or fallback == "openai") and openai_configured:
         active_mode, active_model = "openai", settings.OPENAI_MODEL
-    elif ollama_reachable:
+    elif ollama_reachable and ollama_model_ready:
         active_mode, active_model = "ollama", settings.OLLAMA_MODEL
     elif gemini_configured:
         active_mode, active_model = "gemini", settings.GEMINI_MODEL

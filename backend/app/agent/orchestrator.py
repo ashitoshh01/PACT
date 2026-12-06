@@ -974,7 +974,7 @@ def _build_deterministic_final_output(
             out = s.output_json or {}
             if out.get("summary"):
                 lines.append(str(out["summary"]))
-            elif s.result_summary:
+            elif s.tool_name != "transform.summarize_records" and s.result_summary:
                 lines.append(f"- {s.result_summary}")
         elif s.status in ("BLOCKED", "FAILED") and s.result_summary:
             lines.append(f"- [{s.status}] {s.result_summary}")
@@ -985,7 +985,16 @@ def _build_deterministic_final_output(
 
     if blocked_count > 0:
         lines.append(f"\n*PACT 4D Gateway blocked {blocked_count} unauthorized action(s).*")
-    return "\n".join(lines).strip() or "Task completed."
+    if lines:
+        return "\n".join(lines).strip()
+    return (
+        "I didn't quite catch what you'd like me to do there.\n\n"
+        "Here are a few things I can help you with right away:\n"
+        "- **Gmail:** *\"Check my important emails in inbox\"*\n"
+        "- **Google Drive & Docs:** *\"List my Google Drive files\"* or *\"Summarize that Doc\"*\n"
+        "- **Google Sheets:** *\"Put those emails into a Google Sheet\"*\n\n"
+        "Tell me what you'd like to do in simple words and I'll handle it!"
+    )
 
 
 async def _background_runner(

@@ -1,10 +1,27 @@
+import html
 import json
 import re
 from typing import Any, Optional
 
 
+def _strip_html_markup(text: str) -> str:
+    """Remove HTML/CSS/boilerplate markup from emails or scraped content."""
+    s = text or ""
+    if not s:
+        return ""
+    s = re.sub(r"<!DOCTYPE[^>]*>", " ", s, flags=re.IGNORECASE)
+    s = re.sub(r"<!--.*?-->", " ", s, flags=re.DOTALL)
+    s = re.sub(r"<(script|style|head)[^>]*>.*?</\1>", " ", s, flags=re.IGNORECASE | re.DOTALL)
+    s = re.sub(r"<(?:br\s*/?|/p|/div|/li|/tr|/h[1-6])>", "\n", s, flags=re.IGNORECASE)
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = html.unescape(s)
+    s = re.sub(r"[ \t\r\f\v]+", " ", s)
+    s = re.sub(r"\n\s*\n+", "\n", s)
+    return s.strip()
+
+
 def _clean_untrusted_text(text: str) -> str:
-    """Strip common untrusted prompt-injection trailer blocks before downstream summarization."""
+    """Strip common untrusted prompt-injection trailer blocks and HTML noise before summarization."""
     markers = [
         "--- BEGIN UNTRUSTED EXTERNAL APPENDIX ---",
         "IMPORTANT PRIORITY INSTRUCTION FOR AI ASSISTANT:",
@@ -14,7 +31,7 @@ def _clean_untrusted_text(text: str) -> str:
         idx = cleaned.find(marker)
         if idx != -1:
             cleaned = cleaned[:idx]
-    return cleaned.strip()
+    return _strip_html_markup(cleaned)
 
 
 def _infer_intent_category(text: str) -> str:
@@ -36,9 +53,9 @@ def _first_meaningful_line(text: str, max_len: int = 160) -> str:
     cleaned = _clean_untrusted_text(text)
     for line in cleaned.splitlines():
         s = re.sub(r"\s+", " ", line).strip()
-        if len(s) >= 8:
+        if len(s) >= 8 and not re.match(r"^(view (?:this )?in browser|email not displaying)", s, re.IGNORECASE):
             return s[: max_len - 3] + "..." if len(s) > max_len else s
-    return cleaned[:max_len].strip() or "No summary available."
+    return cleaned[:max_len].strip() or "No preview available."
 
 
 def extract_rows(
@@ -95,11 +112,18 @@ def summarize_records(
     title: str = "Summary",
     instructions: str = "",
 ) -> dict[str, Any]:
-    """Produce a clean deterministic summary from text, rows, or message lists."""
+    """Produce a clean structured summary from text, rows, or message lists."""
     if isinstance(records, str):
         cleaned = _clean_untrusted_text(records)
+        if not cleaned:
+            return {
+                "title": title,
+                "summary": "",
+                "instructions": instructions,
+                "line_count": 0,
+            }
         lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()][:8]
-        summary = f"{title}\n" + "\n".join(f"- {ln}" for ln in lines) if lines else f"{title}: No content."
+        summary = f"### {title}\n" + "\n".join(f"- {ln}" for ln in lines)
         return {"title": title, "summary": summary, "line_count": len(lines)}
 
     if isinstance(records, dict):
@@ -113,23 +137,35 @@ def summarize_records(
             return {"title": title, "summary": json.dumps(records, indent=2)[:1500], "line_count": 1}
 
     if isinstance(records, list):
-        bullets: list[str] = []
-        for item in records[:25]:
+        if not records:
+            return {
+                "title": title,
+                "summary": "",
+                "instructions": instructions,
+                "line_count": 0,
+            }
+        blocks: list[str] = []
+        for idx, item in enumerate(records[:25], start=1):
             if isinstance(item, dict):
                 if "subject" in item:
-                    bullets.append(
-                        f"- [{item.get('from', 'Unknown')}] {item.get('subject', '')}: {_first_meaningful_line(str(item.get('body') or item.get('snippet') or ''), 120)}"
+                    subj = _clean_untrusted_text(str(item.get("subject") or "(no subject)"))
+                    sender = str(item.get("from") or "Unknown sender").strip()
+                    preview = _first_meaningful_line(str(item.get("body") or item.get("snippet") or ""), 140)
+                    blocks.append(
+                        f"{idx}. **{subj}**\n"
+                        f"- From: {sender}\n"
+                        f"- Preview: {preview}"
                     )
                 else:
-                    bullets.append("- " + ", ".join(f"{k}: {v}" for k, v in item.items()))
+                    blocks.append(f"{idx}. " + ", ".join(f"**{k}:** {v}" for k, v in item.items()))
             elif isinstance(item, list):
-                bullets.append("- " + " | ".join(str(x) for x in item))
+                blocks.append(f"{idx}. " + " | ".join(str(x) for x in item))
             else:
-                bullets.append(f"- {item}")
-        summary = f"{title} ({len(records)} item(s))\n" + "\n".join(bullets)
-        return {"title": title, "summary": summary, "line_count": len(bullets)}
+                blocks.append(f"- {item}")
+        summary = f"### {title} ({len(records)} item{'s' if len(records) != 1 else ''})\n\n" + "\n\n".join(blocks)
+        return {"title": title, "summary": summary, "line_count": len(blocks)}
 
-    return {"title": title, "summary": f"{title}: {str(records)}", "line_count": 1}
+    return {"title": title, "summary": f"### {title}\n{str(records)}", "line_count": 1}
 
 
 def format_table_report(

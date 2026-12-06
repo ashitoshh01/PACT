@@ -25,14 +25,21 @@ import {
 import { useAuth } from '@/contexts/AuthContext'
 import { api, subscribeSSE } from '@/lib/api'
 import { AttackChainGraph } from '@/components/AttackChainGraph'
-import { Button, RoleBadge, SensitivityBadge, StatusPill } from '@/components/ui/primitives'
+import { Button, StatusPill } from '@/components/ui/primitives'
 import { formatDateTime } from '@/lib/utils'
 import type { ChatMessage, ConversationDetail, TaskDetail } from '@/types'
+
+function getTimeGreeting(date = new Date()): string {
+  const hour = date.getHours()
+  if (hour < 12) return 'Good Morning'
+  if (hour < 17) return 'Good Afternoon'
+  return 'Good Evening'
+}
 
 export function ChatWorkspacePage() {
   const { conversationId } = useParams<{ conversationId?: string }>()
   const navigate = useNavigate()
-  const { user, workspaceData, llmStatus, refreshConversations, lastWorkspaceEvent } = useAuth()
+  const { user, refreshConversations, lastWorkspaceEvent } = useAuth()
 
   const [conversation, setConversation] = useState<ConversationDetail | null>(null)
   const [prompt, setPrompt] = useState('')
@@ -169,83 +176,24 @@ export function ChatWorkspacePage() {
     }
   }
 
-  const realResources = (workspaceData?.accessible_resources || []).filter((r) => !r.blocked_by_rbac_ceiling)
-
   return (
     <div className="relative flex h-full flex-col bg-[#F8FAFC]">
       {/* Scrollable Chat Messages Area */}
       <div className="flex-1 overflow-y-auto px-4 py-6">
         <div className="mx-auto max-w-3xl space-y-6">
           {!conversation && !loadingConv && (
-            <div className="py-12 text-center space-y-6">
+            <div className="flex min-h-[60vh] flex-col items-center justify-center py-12 text-center space-y-5">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#2563EB] text-white shadow-md">
                 <Sparkles className="h-7 w-7" />
               </div>
               <div className="space-y-2">
-                <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-                  How can your PACT agent help?
+                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+                  {getTimeGreeting()} {user?.display_name || 'there'},
                 </h1>
-                <p className="mx-auto max-w-lg text-sm text-slate-500">
-                  Write any natural-language task. Your agent operates under your{' '}
-                  <span className="font-semibold text-slate-700 capitalize">
-                    {user?.role.replace(/_/g, ' ')}
-                  </span>{' '}
-                  RBAC ceiling, accepted ReBAC resources, and an immutable TaskIntentContract.
+                <p className="text-base sm:text-lg font-medium text-slate-500">
+                  What&apos;s on your mind today?
                 </p>
               </div>
-
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {user && <RoleBadge role={user.role} />}
-                {llmStatus && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
-                    Engine: {llmStatus.active_mode} ({llmStatus.active_model})
-                  </span>
-                )}
-              </div>
-
-              {workspaceData && !workspaceData.google_connected && (
-                <div className="mx-auto max-w-md rounded-xl border border-blue-200 bg-blue-50/70 p-4 text-left flex items-center justify-between gap-3">
-                  <div className="text-xs text-blue-950">
-                    <div className="font-semibold">Connect Google Workspace</div>
-                    <div className="mt-0.5 text-blue-800">
-                      Link Drive, Docs, Sheets &amp; Gmail via OAuth so your agent can act on your real data.
-                    </div>
-                  </div>
-                  <Link
-                    to="/connectors"
-                    className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-                  >
-                    <Plug className="h-3.5 w-3.5" /> Connect
-                  </Link>
-                </div>
-              )}
-
-              {/* Real synced/shared resources quick picker (zero fake items) */}
-              {realResources.length > 0 && (
-                <div className="mx-auto max-w-xl space-y-2 pt-2">
-                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                    Your Reachable Resources (click to reference)
-                  </div>
-                  <div className="flex flex-wrap justify-center gap-2">
-                    {realResources.slice(0, 8).map((r) => (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() =>
-                          setPrompt((prev) =>
-                            prev ? `${prev} "${r.title}" (${r.external_id})` : `Summarize "${r.title}" (${r.external_id})`,
-                          )
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:border-blue-300 hover:bg-blue-50/50 transition-colors"
-                      >
-                        <FileText className="h-3.5 w-3.5 text-[#2563EB]" />
-                        <span className="truncate max-w-[180px]">{r.title}</span>
-                        <SensitivityBadge sensitivity={r.sensitivity} />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
@@ -449,6 +397,135 @@ export function ChatWorkspacePage() {
       )}
     </div>
   )
+}
+
+function renderInlineFormatting(text: string): React.ReactNode[] {
+  const tokenRe = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|https?:\/\/[^\s)]+)/g
+  const nodes: React.ReactNode[] = []
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  let keyIdx = 0
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index))
+    }
+    const tok = match[0]
+    if (tok.startsWith('**') && tok.endsWith('**')) {
+      nodes.push(
+        <strong key={keyIdx++} className="font-semibold text-slate-900">
+          {tok.slice(2, -2)}
+        </strong>,
+      )
+    } else if (tok.startsWith('*') && tok.endsWith('*')) {
+      nodes.push(
+        <em key={keyIdx++} className="italic text-slate-700">
+          {tok.slice(1, -1)}
+        </em>,
+      )
+    } else if (tok.startsWith('`') && tok.endsWith('`')) {
+      nodes.push(
+        <code key={keyIdx++} className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px] text-slate-800">
+          {tok.slice(1, -1)}
+        </code>,
+      )
+    } else if (tok.startsWith('http://') || tok.startsWith('https://')) {
+      nodes.push(
+        <a
+          key={keyIdx++}
+          href={tok}
+          target="_blank"
+          rel="noreferrer"
+          className="text-[#2563EB] underline break-all hover:text-blue-700"
+        >
+          {tok}
+        </a>,
+      )
+    }
+    lastIndex = match.index + tok.length
+  }
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex))
+  }
+  return nodes
+}
+
+function FormattedText({ text, compact = false }: { text: string; compact?: boolean }) {
+  const lines = (text || '').replace(/\r\n/g, '\n').split('\n')
+  const blocks: React.ReactNode[] = []
+  let listBuffer: { ordered: boolean; items: string[] } | null = null
+  let keyIdx = 0
+
+  const flushList = () => {
+    if (!listBuffer) return
+    const items = listBuffer.items
+    if (listBuffer.ordered) {
+      blocks.push(
+        <ol key={keyIdx++} className="list-decimal pl-5 space-y-1.5">
+          {items.map((it, i) => (
+            <li key={i} className="leading-relaxed">
+              {renderInlineFormatting(it)}
+            </li>
+          ))}
+        </ol>,
+      )
+    } else {
+      blocks.push(
+        <ul key={keyIdx++} className="list-disc pl-5 space-y-1">
+          {items.map((it, i) => (
+            <li key={i} className="leading-relaxed">
+              {renderInlineFormatting(it)}
+            </li>
+          ))}
+        </ul>,
+      )
+    }
+    listBuffer = null
+  }
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line) {
+      flushList()
+      continue
+    }
+    const headingMatch = line.match(/^#{1,3}\s+(.+)$/)
+    if (headingMatch) {
+      flushList()
+      blocks.push(
+        <div
+          key={keyIdx++}
+          className={compact ? 'font-semibold text-slate-900 pt-1' : 'text-sm font-bold text-slate-900 pt-1'}
+        >
+          {renderInlineFormatting(headingMatch[1])}
+        </div>,
+      )
+      continue
+    }
+    const bulletMatch = line.match(/^[-*•]\s+(.+)$/)
+    if (bulletMatch) {
+      if (listBuffer && listBuffer.ordered) flushList()
+      if (!listBuffer) listBuffer = { ordered: false, items: [] }
+      listBuffer.items.push(bulletMatch[1])
+      continue
+    }
+    const orderedMatch = line.match(/^\d+\.\s+(.+)$/)
+    if (orderedMatch) {
+      if (listBuffer && !listBuffer.ordered) flushList()
+      if (!listBuffer) listBuffer = { ordered: true, items: [] }
+      listBuffer.items.push(orderedMatch[1])
+      continue
+    }
+    flushList()
+    blocks.push(
+      <p key={keyIdx++} className="leading-relaxed">
+        {renderInlineFormatting(line)}
+      </p>,
+    )
+  }
+  flushList()
+
+  return <div className={compact ? 'space-y-1.5 text-xs text-slate-700' : 'space-y-2 text-sm text-slate-800'}>{blocks}</div>
 }
 
 function _suggestionIcon(kind?: string) {
@@ -681,11 +758,11 @@ function MessageTurn({
             {showFetchedOutput && (
               <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
                 {fetchSummary.ai_summary && (
-                  <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs leading-relaxed text-slate-700 whitespace-pre-wrap">
-                    <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+                    <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                       Summary
                     </div>
-                    {fetchSummary.ai_summary}
+                    <FormattedText text={fetchSummary.ai_summary} compact />
                   </div>
                 )}
 
@@ -742,8 +819,8 @@ function MessageTurn({
           </div>
         ) : (
           /* Standard Assistant Output */
-          <div className="rounded-xl border border-slate-100 bg-slate-50/50 px-3.5 py-3 text-sm leading-relaxed text-slate-800 whitespace-pre-wrap">
-            {msg.content}
+          <div className="rounded-xl border border-slate-100 bg-slate-50/50 px-4 py-3">
+            <FormattedText text={msg.content} />
           </div>
         )}
 

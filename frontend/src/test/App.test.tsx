@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { LoginPage } from '@/features/auth/LoginPage'
 import { ChatWorkspacePage } from '@/features/chat/ChatWorkspacePage'
 import { AccessPage } from '@/features/access/AccessPage'
+import { Layout } from '@/components/Layout'
 import { EnvironmentBanner, RoleBadge, StatusPill } from '@/components/ui/primitives'
 
 const mockGetConversation = vi.fn()
@@ -48,9 +49,14 @@ vi.mock('@/contexts/AuthContext', () => ({
       contained_tasks: [],
     },
     conversations: [],
+    notifications: [],
+    unreadCount: 0,
     lastWorkspaceEvent: null,
     login: vi.fn(),
     register: vi.fn(),
+    logout: vi.fn(),
+    markRead: vi.fn(),
+    markAllRead: vi.fn(),
     refreshConversations: vi.fn(),
     refreshWorkspace: vi.fn(),
   }),
@@ -131,15 +137,64 @@ describe('PACT V2 UI Components', () => {
     expect(await screen.findByText(/Workspace Role/i)).toBeInTheDocument()
   })
 
-  it('renders ChatGPT-style main workspace without hardcoded prompt cards', () => {
+  it('renders time-based greeting without unnecessary welcome clutter', () => {
     window.HTMLElement.prototype.scrollIntoView = vi.fn()
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date(2026, 11, 6, 9, 30, 0))
+      const { unmount } = render(
+        <MemoryRouter>
+          <ChatWorkspacePage />
+        </MemoryRouter>,
+      )
+      expect(screen.getByText(/Good Morning Alice Manager,/i)).toBeInTheDocument()
+      expect(screen.getByText(/What's on your mind today\?/i)).toBeInTheDocument()
+      expect(screen.queryByText(/How can your PACT agent help\?/i)).not.toBeInTheDocument()
+      expect(screen.queryByText(/Write any natural-language task/i)).not.toBeInTheDocument()
+      expect(screen.queryByText(/Your Reachable Resources/i)).not.toBeInTheDocument()
+      unmount()
+
+      vi.setSystemTime(new Date(2026, 11, 6, 14, 0, 0))
+      const afternoon = render(
+        <MemoryRouter>
+          <ChatWorkspacePage />
+        </MemoryRouter>,
+      )
+      expect(screen.getByText(/Good Afternoon Alice Manager,/i)).toBeInTheDocument()
+      afternoon.unmount()
+
+      vi.setSystemTime(new Date(2026, 11, 6, 20, 0, 0))
+      render(
+        <MemoryRouter>
+          <ChatWorkspacePage />
+        </MemoryRouter>,
+      )
+      expect(screen.getByText(/Good Evening Alice Manager,/i)).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('collapses sidebar via hamburger button and re-opens via centered arrow button', () => {
     render(
       <MemoryRouter>
-        <ChatWorkspacePage />
+        <Routes>
+          <Route path="/" element={<Layout />}>
+            <Route index element={<div>Main Content</div>} />
+          </Route>
+        </Routes>
       </MemoryRouter>,
     )
-    expect(screen.getByText(/How can your PACT agent help\?/i)).toBeInTheDocument()
-    expect(screen.queryByText(/doc_q4_project/i)).not.toBeInTheDocument()
+
+    const collapseBtn = screen.getByRole('button', { name: /Collapse sidebar/i })
+    expect(screen.queryByRole('button', { name: /Open sidebar/i })).not.toBeInTheDocument()
+
+    fireEvent.click(collapseBtn)
+    const openBtn = screen.getByRole('button', { name: /Open sidebar/i })
+    expect(openBtn).toBeInTheDocument()
+
+    fireEvent.click(openBtn)
+    expect(screen.queryByRole('button', { name: /Open sidebar/i })).not.toBeInTheDocument()
   })
 
   it('renders incoming access requests with Accept and Decline buttons', async () => {
