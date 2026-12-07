@@ -9,7 +9,6 @@ from app.models.rebac import (
     Team,
     TeamMembership,
 )
-from app.models.redteam import RedteamResult, RedteamRun, RedteamScenario
 from app.models.security import (
     AuditLog,
     DataProvenanceRecord,
@@ -51,7 +50,4 @@ __all__ = [
     "Notification",
     "DataProvenanceRecord",
     "TrainingTrace",
-    "RedteamScenario",
-    "RedteamRun",
-    "RedteamResult",
 ]

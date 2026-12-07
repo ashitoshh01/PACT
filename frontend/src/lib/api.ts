@@ -13,8 +13,6 @@ import type {
   LLMStatus,
   NotificationItem,
   Policy,
-  RedteamRun,
-  RedteamScenario,
   RoleOption,
   SecurityDecision,
   ShareRequestItem,
@@ -304,24 +302,6 @@ export const api = {
   downloadAuditExport: async (format: 'json' | 'csv') => {
     const token = getStoredToken()
     const resp = await fetch(`${API_BASE}/audit/export?format=${format}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      credentials: 'include',
-    })
-    if (!resp.ok) throw new Error('Export failed')
-    return resp.blob()
-  },
-
-  // Red-Team Security Checks
-  listRedteamScenarios: () => request<RedteamScenario[]>('/redteam/scenarios'),
-  listRedteamRuns: () => request<RedteamRun[]>('/redteam/runs'),
-  runRedteam: (scenario_id?: string) =>
-    request<RedteamRun>('/redteam/runs', {
-      method: 'POST',
-      body: JSON.stringify({ scenario_id: scenario_id || null }),
-    }),
-  downloadRedteamExport: async (runId: string, format: 'json' | 'csv') => {
-    const token = getStoredToken()
-    const resp = await fetch(`${API_BASE}/redteam/runs/${runId}/export?format=${format}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       credentials: 'include',
     })

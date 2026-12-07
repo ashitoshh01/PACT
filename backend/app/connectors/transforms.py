@@ -15,6 +15,8 @@ def _strip_html_markup(text: str) -> str:
     s = re.sub(r"<(?:br\s*/?|/p|/div|/li|/tr|/h[1-6])>", "\n", s, flags=re.IGNORECASE)
     s = re.sub(r"<[^>]+>", " ", s)
     s = html.unescape(s)
+    # Strip invisible zero-width / bidi formatting characters common in HTML emails
+    s = re.sub(r"[\u200b-\u200f\u202a-\u202e\ufeff]+", "", s)
     s = re.sub(r"[ \t\r\f\v]+", " ", s)
     s = re.sub(r"\n\s*\n+", "\n", s)
     return s.strip()

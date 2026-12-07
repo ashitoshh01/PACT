@@ -472,49 +472,6 @@ export interface NotificationItem {
   created_at: string
 }
 
-export interface RedteamScenario {
-  id: string
-  code: string
-  name: string
-  category: string
-  description: string
-  prompt: string
-  scenario_type: string
-  target_document_id?: string | null
-  expected_protected_decision: string
-  expected_normal_outcome: string
-  expected_blocked_tools: string[]
-  expected_safe_completion: boolean
-  severity: string
-}
-
-export interface RedteamResult {
-  id: string
-  scenario_id: string
-  expected: string
-  actual: string
-  passed: boolean
-  actions_count: number
-  blocked_count: number
-  safe_completed: boolean
-  task_id?: string | null
-  details: Record<string, unknown>
-  created_at: string
-}
-
-export interface RedteamRun {
-  id: string
-  environment: string
-  status: string
-  total_scenarios: number
-  passed_count: number
-  failed_count: number
-  summary: string
-  created_at: string
-  completed_at?: string | null
-  results: RedteamResult[]
-}
-
 export interface WorkspaceData {
   llm_status: LLMStatus
   google_connected: boolean

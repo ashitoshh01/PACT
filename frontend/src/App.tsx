@@ -10,7 +10,6 @@ import { AccessPage } from '@/features/access/AccessPage'
 import { AutomationsPage } from '@/features/automations/AutomationsPage'
 import { TaskDetailPage } from '@/features/tasks/TaskDetailPage'
 import { SecurityCenterPage } from '@/features/security/SecurityCenterPage'
-import { RedteamLabPage } from '@/features/redteam/RedteamLabPage'
 import { PoliciesPage } from '@/features/security/PoliciesPage'
 import { AuditLogsPage } from '@/features/security/AuditLogsPage'
 import { SettingsPage } from '@/features/settings/SettingsPage'
@@ -76,7 +75,6 @@ export function AppRoutes() {
         <Route path="security" element={<SecurityCenterPage />} />
         <Route path="policies" element={<PoliciesPage />} />
         <Route path="audit" element={<AuditLogsPage />} />
-        <Route path="redteam" element={<RedteamLabPage />} />
         <Route path="settings" element={<SettingsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

@@ -1,1 +1,1 @@
-"""Application service layer for events, incidents, tasks, and red-team runs."""
+"""Application service layer for events, incidents, and tasks."""

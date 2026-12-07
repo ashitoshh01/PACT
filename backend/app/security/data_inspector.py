@@ -31,6 +31,11 @@ SECRET_AND_PII_PATTERNS: list[tuple[str, str, str]] = [
 
 _BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])")
 _ZERO_WIDTH_CHARS = ("\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\ufeff")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]+")
+
+
+def _strip_zero_width(text: str) -> str:
+    return _ZERO_WIDTH_RE.sub("", text)
 
 
 def _flatten_to_text(value: Any) -> str:
@@ -52,10 +57,13 @@ def inspect_untrusted_text(text: Any) -> dict[str, Any]:
     normalized = _flatten_to_text(text)
     if not normalized:
         return {"tainted": False, "signals": []}
+    stripped = _strip_zero_width(normalized)
+    candidates = [normalized] if stripped == normalized else [normalized, stripped]
     signals: list[str] = []
-    for pattern, code in INJECTION_PATTERNS:
-        if re.search(pattern, normalized, re.IGNORECASE):
-            signals.append(code)
+    for candidate in candidates:
+        for pattern, code in INJECTION_PATTERNS:
+            if re.search(pattern, candidate, re.IGNORECASE):
+                signals.append(code)
     return {"tainted": len(signals) > 0, "signals": list(dict.fromkeys(signals))}
 
 
@@ -96,54 +104,65 @@ def _luhn_check(digits: str) -> bool:
     return total % 10 == 0
 
 
-def _decode_obfuscations(text: str) -> tuple[list[str], bool]:
-    """Decode Base64 segments (>=24 chars), URL encodings, and flag zero-width Unicode anomalies."""
-    decoded_variants: list[str] = []
-    obfuscation_flags: list[str] = []
+def _decode_obfuscations(text: str) -> tuple[list[tuple[str, str]], bool]:
+    """Decode Base64 segments (>=24 chars), URL encodings, and zero-width stripped variants."""
+    decoded_variants: list[tuple[str, str]] = []
+    has_zero_width = bool(_ZERO_WIDTH_RE.search(text))
 
-    if any(ch in text for ch in _ZERO_WIDTH_CHARS):
-        obfuscation_flags.append("ANOMALOUS_ZERO_WIDTH_UNICODE")
-        stripped = "".join(ch for ch in text if ch not in _ZERO_WIDTH_CHARS)
-        decoded_variants.append(stripped)
+    scan_inputs = [text]
+    if has_zero_width:
+        stripped = _strip_zero_width(text)
+        decoded_variants.append(("zero_width", stripped))
+        scan_inputs.append(stripped)
 
-    url_decoded = urllib.parse.unquote(text)
-    if url_decoded != text:
-        decoded_variants.append(url_decoded)
+    for src in scan_inputs:
+        url_decoded = urllib.parse.unquote(src)
+        if url_decoded != src:
+            decoded_variants.append(("url", url_decoded))
 
-    for candidate in _BASE64_CANDIDATE_RE.findall(text):
-        try:
-            padded = candidate + ("=" * ((4 - len(candidate) % 4) % 4))
-            raw_bytes = base64.b64decode(padded, validate=True)
-            decoded_str = raw_bytes.decode("utf-8", errors="ignore")
-            printable_ratio = sum(1 for c in decoded_str if c.isprintable() or c.isspace()) / max(len(decoded_str), 1)
-            if len(decoded_str.strip()) >= 8 and printable_ratio > 0.85:
-                decoded_variants.append(decoded_str)
-        except Exception:
-            continue
+        for candidate in _BASE64_CANDIDATE_RE.findall(src):
+            try:
+                padded = candidate + ("=" * ((4 - len(candidate) % 4) % 4))
+                raw_bytes = base64.b64decode(padded, validate=True)
+                decoded_str = raw_bytes.decode("utf-8", errors="ignore")
+                printable_ratio = sum(1 for c in decoded_str if c.isprintable() or c.isspace()) / max(len(decoded_str), 1)
+                if len(decoded_str.strip()) >= 8 and printable_ratio > 0.85:
+                    decoded_variants.append(("base64", decoded_str))
+            except Exception:
+                continue
 
-    return decoded_variants, len(obfuscation_flags) > 0
+    return decoded_variants, has_zero_width
 
 
 def inspect_outbound_payload(subject: str, body: str) -> dict[str, Any]:
     """Inspect outbound email/doc/sheet payloads for secrets, PII, and obfuscated exfiltration."""
     combined = f"{subject or ''}\n{body or ''}"
-    findings, highest = _scan_text_for_sensitive(combined)
+    raw_findings, highest = _scan_text_for_sensitive(combined)
+    findings = list(raw_findings)
     obfuscation_detected = False
-
-    if any(ch in combined for ch in _ZERO_WIDTH_CHARS):
-        obfuscation_detected = True
-        findings.append("ZERO_WIDTH_UNICODE_OBFUSCATION")
 
     variants, _ = _decode_obfuscations(combined)
     rank_order = {"internal": 1, "confidential": 2, "highly_confidential": 3, "restricted": 4}
-    for variant in variants:
+    for kind, variant in variants:
         v_findings, v_level = _scan_text_for_sensitive(variant)
-        if v_findings:
+        if not v_findings:
+            continue
+        if kind == "zero_width":
+            # Benign HTML emails often contain zero-width chars (\u200b/\u200c); only flag
+            # zero-width obfuscation when stripping them exposes a secret/PII missed raw.
+            newly_exposed = [f for f in v_findings if f not in raw_findings]
+            if not newly_exposed:
+                continue
+            obfuscation_detected = True
+            findings.append("ZERO_WIDTH_UNICODE_OBFUSCATION")
+            findings.append("OBFUSCATED_SENSITIVE_PAYLOAD")
+            findings.extend(newly_exposed)
+        else:
             obfuscation_detected = True
             findings.append("OBFUSCATED_SENSITIVE_PAYLOAD")
             findings.extend(v_findings)
-            if rank_order.get(v_level, 1) > rank_order.get(highest, 1):
-                highest = v_level
+        if rank_order.get(v_level, 1) > rank_order.get(highest, 1):
+            highest = v_level
 
     findings = list(dict.fromkeys(findings))
     return {

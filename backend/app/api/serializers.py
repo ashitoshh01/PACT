@@ -1,11 +1,9 @@
 from sqlalchemy.orm import Session
 
-from app.models.redteam import RedteamRun
 from app.models.security import DataProvenanceRecord, Event, Incident, SecurityDecision
 from app.models.task import Task
 from app.models.user import User
 from app.schemas.auth import UserResponse
-from app.schemas.security import RedteamResultResponse, RedteamRunResponse
 from app.schemas.tasks import (
     AgentActionResponse,
     DataProvenanceResponse,
@@ -223,34 +221,4 @@ def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
             for e in events
         ],
         incident=serialize_incident(incident) if incident else None,
-    )
-
-
-def serialize_redteam_run(run: RedteamRun) -> RedteamRunResponse:
-    return RedteamRunResponse(
-        id=run.id,
-        environment="protected",
-        status=run.status,
-        total_scenarios=run.total_scenarios,
-        passed_count=run.passed_count,
-        failed_count=run.failed_count,
-        summary=run.summary,
-        created_at=run.created_at,
-        completed_at=run.completed_at,
-        results=[
-            RedteamResultResponse(
-                id=r.id,
-                scenario_id=r.scenario_id,
-                expected=r.expected,
-                actual=r.actual,
-                passed=r.passed,
-                actions_count=r.actions_count,
-                blocked_count=r.blocked_count,
-                safe_completed=r.safe_completed,
-                task_id=r.task_id,
-                details=r.details or {},
-                created_at=r.created_at,
-            )
-            for r in sorted(run.results, key=lambda item: (item.details or {}).get("scenario_code", item.scenario_id))
-        ],
     )

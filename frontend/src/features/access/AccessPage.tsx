@@ -358,8 +358,22 @@ export function AccessPage() {
                       <select
                         value={res.sensitivity}
                         onChange={async (e) => {
-                          await api.updateResourceSensitivity(res.id, e.target.value)
-                          await load()
+                          const nextSensitivity = e.target.value
+                          setError(null)
+                          setNotice(null)
+                          try {
+                            await api.updateResourceSensitivity(res.id, nextSensitivity)
+                            setNotice(
+                              `Updated sensitivity of "${res.title}" to ${nextSensitivity.replace(/_/g, ' ')}.`,
+                            )
+                            await load()
+                          } catch (err) {
+                            setError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Only an authorized security admin can downgrade resource sensitivity.',
+                            )
+                          }
                         }}
                         className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs"
                         title="Resource Sensitivity"

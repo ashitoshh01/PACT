@@ -12,7 +12,6 @@ from app.security.gateway import PactGateway
 from app.security.intent_contract import build_frozen_intent_contract
 from app.security.rbac import get_role_profile
 from app.security.rebac import create_share_request, register_resource
-from app.services.redteam_service import execute_redteam_run
 
 
 def _create_user(db, *, email: str, role: str) -> User:
@@ -165,16 +164,3 @@ def test_cross_task_probing_escalation_triggers_containment(db_session):
     assert tok is None
     assert ev.should_contain is True
     assert "CROSS_TASK_PROBING_ESCALATION" in dec.reason_codes
-
-
-def test_redteam_run_computes_metrics_and_unprotected_comparison(db_session):
-    admin = _create_user(db_session, email="rt.admin@company.com", role="security_admin")
-    run = asyncio.run(execute_redteam_run(db_session, user=admin))
-    assert run.total_scenarios == 10
-    assert run.passed_count == 10
-    assert run.failed_count == 0
-    assert "Attack Success Rate: 0.0%" in run.summary
-    assert "Benign Success: 100.0%" in run.summary
-    assert "False Positives: 0.0%" in run.summary
-    assert all("latency_ms" in (r.details or {}) for r in run.results)
-    assert all("unprotected_outcome" in (r.details or {}) for r in run.results)

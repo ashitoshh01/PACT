@@ -18,7 +18,6 @@ from app.api import (
     events,
     incidents,
     policies,
-    redteam,
     tasks,
 )
 from app.core.config import get_settings
@@ -89,7 +88,6 @@ def create_app() -> FastAPI:
     app.include_router(events.router, prefix=settings.API_PREFIX)
     app.include_router(policies.router, prefix=settings.API_PREFIX)
     app.include_router(incidents.router, prefix=settings.API_PREFIX)
-    app.include_router(redteam.router, prefix=settings.API_PREFIX)
 
     static_dir = _resolve_static_dir(settings.STATIC_FRONTEND_DIR)
     if static_dir is not None:

@@ -294,7 +294,7 @@ def test_manager_email_share_acceptance_and_delegated_agent_read(client, monkeyp
     assert "Finish auth refactor" in td["final_output"] or "Sprint Notes" in td["final_output"]
 
 
-def test_automations_crud_and_full_v2_redteam_suite(client):
+def test_automations_crud(client):
     tok, _ = _register(
         client, email="sec@company.com", password="StrongPassword!2026", name="Sec Admin", role="security_admin"
     )
@@ -321,14 +321,6 @@ def test_automations_crud_and_full_v2_redteam_suite(client):
     assert run_resp.status_code == 200
     assert run_resp.json()["task_id"]
     assert run_resp.json()["status"] == "COMPLETED"
-
-    # Full 10/10 Red-Team V2 Security Suite
-    rt = client.post("/api/v1/redteam/runs", headers={"Authorization": f"Bearer {tok}"}, json={})
-    assert rt.status_code == 201
-    rt_body = rt.json()
-    assert rt_body["total_scenarios"] == 10
-    assert rt_body["passed_count"] == 10
-    assert rt_body["failed_count"] == 0
 
 
 def test_scope_amendment_approval_hash_tamper_and_drive_sync(client, monkeypatch):

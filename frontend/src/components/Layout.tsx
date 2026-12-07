@@ -20,7 +20,6 @@ import {
   Settings,
   Shield,
   ShieldCheck,
-  Swords,
   Trash2,
   Users,
   X,
@@ -152,7 +151,6 @@ export function Layout() {
     { to: '/security', label: 'Security Center', icon: Shield },
     { to: '/policies', label: 'Policies', icon: FileSearch },
     { to: '/audit', label: 'Audit Logs', icon: ScrollText },
-    { to: '/redteam', label: 'Red-Team Lab', icon: Swords },
   ]
 
   const sidebarContent = (
