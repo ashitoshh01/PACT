@@ -8,14 +8,25 @@ import type {
   ConversationDetail,
   ConversationSummary,
   DashboardSummary,
+  HitTestingResponse,
   Incident,
   IncidentDetailBundle,
+  IndexingEstimateResponse,
+  KBChildChunk,
+  KBDocument,
+  KBMetadataField,
+  KBQueryLog,
+  KBSegment,
+  KnowledgeBase,
   LLMStatus,
+  MetadataFilteringCondition,
   NotificationItem,
   Policy,
+  RetrievalSettingsConfig,
   RoleOption,
   SecurityDecision,
   ShareRequestItem,
+  SummaryIndexSettingConfig,
   TaskDetail,
   TaskEvent,
   TaskSummary,
@@ -41,7 +52,7 @@ export function setStoredToken(token: string | null): void {
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredToken()
   const headers = new Headers(options.headers || {})
-  if (!headers.has('Content-Type') && options.body) {
+  if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
   }
   if (token) {
@@ -116,10 +127,14 @@ export const api = {
     }),
   deleteConversation: (id: string) =>
     request<void>(`/conversations/${id}`, { method: 'DELETE' }),
-  sendChatMessage: (conversationId: string, content: string, priority: string = 'normal') =>
+  sendChatMessage: (conversationId: string, content: string, priority: string = 'normal', kbIds?: string[]) =>
     request<ChatMessage>(`/conversations/${conversationId}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ content, priority }),
+      body: JSON.stringify({
+        content,
+        priority,
+        ...(kbIds && kbIds.length > 0 ? { kb_ids: kbIds } : {}),
+      }),
     }),
 
   // Connectors (Google OAuth 2.0)
@@ -312,6 +327,172 @@ export const api = {
   // Workspace & LLM Diagnostics
   getWorkspaceData: () => request<WorkspaceData>('/workspace/data'),
   testLlmRouter: () => request<{ status: LLMStatus; failover_chain: string[] }>('/llm/test', { method: 'POST' }),
+
+  // Knowledge Bases (V3 RAG Engine)
+  listKnowledgeBases: (q?: string) => {
+    const qs = q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''
+    return request<KnowledgeBase[]>(`/knowledge/bases${qs}`)
+  },
+  createKnowledgeBase: (payload: {
+    name: string
+    description?: string
+    indexing_technique?: 'high_quality' | 'economy'
+    chunk_structure?: 'text_model' | 'qa_model' | 'hierarchical_model'
+    default_sensitivity?: 'public' | 'internal' | 'confidential' | 'restricted'
+    retrieval_model?: Partial<RetrievalSettingsConfig>
+    summary_index_setting?: Partial<SummaryIndexSettingConfig>
+  }) =>
+    request<KnowledgeBase>('/knowledge/bases', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getKnowledgeBase: (kbId: string) => request<KnowledgeBase>(`/knowledge/bases/${kbId}`),
+  updateKnowledgeBase: (
+    kbId: string,
+    payload: {
+      name?: string
+      description?: string
+      indexing_technique?: 'high_quality' | 'economy'
+      chunk_structure?: 'text_model' | 'qa_model' | 'hierarchical_model'
+      default_sensitivity?: 'public' | 'internal' | 'confidential' | 'restricted'
+      retrieval_model?: RetrievalSettingsConfig
+      summary_index_setting?: SummaryIndexSettingConfig
+      is_active?: boolean
+    }
+  ) =>
+    request<KnowledgeBase>(`/knowledge/bases/${kbId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteKnowledgeBase: (kbId: string) =>
+    request<{ deleted: boolean; kb_id: string }>(`/knowledge/bases/${kbId}`, {
+      method: 'DELETE',
+    }),
+  listKBQueries: (kbId: string, limit: number = 30) =>
+    request<KBQueryLog[]>(`/knowledge/bases/${kbId}/queries?limit=${limit}`),
+  estimateKBIndexing: (kbId: string, formData: FormData) =>
+    request<IndexingEstimateResponse>(`/knowledge/bases/${kbId}/indexing-estimate`, {
+      method: 'POST',
+      body: formData,
+    }),
+  listKBDocuments: (kbId: string, includeArchived: boolean = false) =>
+    request<KBDocument[]>(`/knowledge/bases/${kbId}/documents?include_archived=${includeArchived}`),
+  uploadKBDocuments: (kbId: string, formData: FormData) =>
+    request<KBDocument[]>(`/knowledge/bases/${kbId}/documents`, {
+      method: 'POST',
+      body: formData,
+    }),
+  syncGoogleToKB: (
+    kbId: string,
+    payload: {
+      items: Array<{
+        source_type: 'google_doc' | 'google_sheet' | 'gmail_thread'
+        external_id: string
+        title?: string
+        sensitivity?: 'public' | 'internal' | 'confidential' | 'restricted'
+        external_untrusted_source?: boolean
+        web_view_link?: string
+      }>
+      doc_form?: 'text_model' | 'qa_model' | 'hierarchical_model'
+      run_sync?: boolean
+    }
+  ) =>
+    request<KBDocument[]>(`/knowledge/bases/${kbId}/sync-google`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteKBDocument: (kbId: string, docId: string) =>
+    request<{ deleted: boolean; document_id: string }>(`/knowledge/bases/${kbId}/documents/${docId}`, {
+      method: 'DELETE',
+    }),
+  updateKBDocumentStatus: (
+    kbId: string,
+    docId: string,
+    action: 'enable' | 'disable' | 'archive' | 'unarchive'
+  ) =>
+    request<KBDocument>(`/knowledge/bases/${kbId}/documents/${docId}/status/${action}`, {
+      method: 'PATCH',
+    }),
+  pauseKBDocument: (kbId: string, docId: string) =>
+    request<KBDocument>(`/knowledge/bases/${kbId}/documents/${docId}/pause`, {
+      method: 'POST',
+    }),
+  resumeKBDocument: (kbId: string, docId: string, runSync: boolean = false) =>
+    request<KBDocument>(`/knowledge/bases/${kbId}/documents/${docId}/resume?run_sync=${runSync}`, {
+      method: 'POST',
+    }),
+  retryKBDocument: (kbId: string, docId: string, runSync: boolean = true) =>
+    request<KBDocument>(`/knowledge/bases/${kbId}/documents/${docId}/retry?run_sync=${runSync}`, {
+      method: 'POST',
+    }),
+  listDocumentSegments: (kbId: string, docId: string, q?: string) => {
+    const qs = q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''
+    return request<KBSegment[]>(`/knowledge/bases/${kbId}/documents/${docId}/segments${qs}`)
+  },
+  createDocumentSegment: (
+    kbId: string,
+    docId: string,
+    payload: { content: string; answer?: string; keywords?: string[]; enabled?: boolean }
+  ) =>
+    request<KBSegment>(`/knowledge/bases/${kbId}/documents/${docId}/segments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateDocumentSegment: (
+    kbId: string,
+    docId: string,
+    segId: string,
+    payload: { content?: string; answer?: string; keywords?: string[]; enabled?: boolean }
+  ) =>
+    request<KBSegment>(`/knowledge/bases/${kbId}/documents/${docId}/segments/${segId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteDocumentSegment: (kbId: string, docId: string, segId: string) =>
+    request<{ deleted: boolean; segment_id: string }>(
+      `/knowledge/bases/${kbId}/documents/${docId}/segments/${segId}`,
+      { method: 'DELETE' }
+    ),
+  createSegmentChildChunk: (kbId: string, docId: string, segId: string, content: string) =>
+    request<KBChildChunk>(
+      `/knowledge/bases/${kbId}/documents/${docId}/segments/${segId}/child-chunks`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ content }),
+      }
+    ),
+  listKBMetadataFields: (kbId: string) =>
+    request<KBMetadataField[]>(`/knowledge/bases/${kbId}/metadata`),
+  createKBMetadataField: (kbId: string, payload: { name: string; type: 'string' | 'number' | 'time' }) =>
+    request<KBMetadataField>(`/knowledge/bases/${kbId}/metadata`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteKBMetadataField: (kbId: string, fieldId: string) =>
+    request<{ deleted: boolean; field_id: string }>(`/knowledge/bases/${kbId}/metadata/${fieldId}`, {
+      method: 'DELETE',
+    }),
+  bindDocumentMetadata: (kbId: string, docId: string, metadata: Record<string, unknown>) =>
+    request<KBDocument>(`/knowledge/bases/${kbId}/documents/${docId}/metadata`, {
+      method: 'POST',
+      body: JSON.stringify({ metadata }),
+    }),
+  hitTestKnowledgeBase: (
+    kbId: string,
+    payload: {
+      query: string
+      retrieval_model?: Partial<RetrievalSettingsConfig>
+      top_k?: number
+      score_threshold?: number
+      metadata_filtering_mode?: 'disabled' | 'manual' | 'automatic'
+      metadata_filtering_conditions?: MetadataFilteringCondition | null
+      reorder_enabled?: boolean
+    }
+  ) =>
+    request<HitTestingResponse>(`/knowledge/bases/${kbId}/hit-testing`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 }
 
 export function subscribeSSE(

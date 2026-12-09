@@ -36,6 +36,7 @@ def create_task(
     conversation_id: Optional[str] = None,
     automation_id: Optional[str] = None,
     run_mode: str = "live_google",
+    pinned_kb_ids: Optional[list[str]] = None,
 ) -> Task:
     """Create a user-scoped task with a frozen TaskIntentContract."""
     task = Task(
@@ -60,9 +61,10 @@ def create_task(
         user=user,
         prompt=task.description,
         conversation_id=conversation_id,
+        pinned_kb_ids=pinned_kb_ids,
     )
     task.intent_contract_json = contract
-    task.task_scope = contract
+    task.task_scope = {**contract, "pinned_kb_ids": list(pinned_kb_ids or [])}
     db.flush()
 
     emit_event(

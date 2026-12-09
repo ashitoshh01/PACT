@@ -233,8 +233,15 @@ def resolve_access(
                 explanation=f"Principal owns mailbox '{target}'.",
             )
 
-    # 2. Brand-new artifact creation placeholders & local compute transforms
-    if object_type == "local_compute" or object_id in ("NEW_SHEET", "NEW_DOC", "DRIVE_ROOT", "DRIVE_SEARCH"):
+    # 2. Brand-new artifact creation placeholders, local compute transforms & multi-KB search scopes
+    if object_type == "local_compute" or object_id in (
+        "NEW_SHEET",
+        "NEW_DOC",
+        "DRIVE_ROOT",
+        "DRIVE_SEARCH",
+        "KB_ALL",
+        "KB_LIST",
+    ):
         return RebacResolution(
             allowed=True,
             resolved_path=[f"user:{user.email} --[local_workspace]--> {object_type}:{object_id}"],
@@ -546,6 +553,22 @@ def respond_to_share_request(
             share_request_id=share_request.id,
             expires_at=share_request.expires_at,
         )
+        if resource.resource_type == "knowledge_base":
+            from app.models.knowledge import KBDocument
+
+            kb_docs = db.query(KBDocument).filter(KBDocument.kb_id == resource.external_id).all()
+            for kd in kb_docs:
+                ensure_rebac_tuple(
+                    db,
+                    subject_type="user",
+                    subject_id=responder.id,
+                    relation=share_request.relation,
+                    object_type="kb_document",
+                    object_id=kd.id,
+                    granted_by_user_id=share_request.granted_by_user_id,
+                    share_request_id=share_request.id,
+                    expires_at=share_request.expires_at,
+                )
         event_type = "ACCESS_SHARE_ACCEPTED"
         summary = f"{responder.email} accepted {share_request.relation} access to '{resource.title}'."
     else:

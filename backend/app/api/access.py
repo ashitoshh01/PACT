@@ -628,6 +628,20 @@ def share_resource_with_team(
         granted_by_user_id=current_user.id,
         expires_at=expires_at,
     )
+    if res.resource_type == "knowledge_base":
+        from app.models.knowledge import KBDocument
+
+        for kd in db.query(KBDocument).filter(KBDocument.kb_id == res.external_id).all():
+            ensure_rebac_tuple(
+                db,
+                subject_type="team",
+                subject_id=team.id,
+                relation=payload.relation,
+                object_type="kb_document",
+                object_id=kd.id,
+                granted_by_user_id=current_user.id,
+                expires_at=expires_at,
+            )
     db.add(
         AuditLog(
             user_id=current_user.id,

@@ -11,6 +11,7 @@ import {
   FileSearch,
   KeyRound,
   LogOut,
+  BookOpen,
   Menu,
   MessageSquare,
   Pin,
@@ -121,6 +122,16 @@ export function Layout() {
   }
 
   const featureLinks = [
+    {
+      to: '/knowledge',
+      label: 'Knowledge Bases',
+      icon: BookOpen,
+      badge:
+        workspaceData && (workspaceData.knowledge_bases_count || 0) > 0
+          ? String(workspaceData.knowledge_bases_count)
+          : undefined,
+      badgeTone: 'bg-indigo-100 text-indigo-700',
+    },
     {
       to: '/connectors',
       label: 'Google Connectors',

@@ -4,11 +4,13 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { LoginPage } from '@/features/auth/LoginPage'
 import { ChatWorkspacePage } from '@/features/chat/ChatWorkspacePage'
 import { AccessPage } from '@/features/access/AccessPage'
+import { KnowledgeBasesPage } from '@/features/knowledge/KnowledgeBasesPage'
 import { Layout } from '@/components/Layout'
 import { EnvironmentBanner, RoleBadge, StatusPill } from '@/components/ui/primitives'
 
 const mockGetConversation = vi.fn()
 const mockSendChatMessage = vi.fn()
+const mockListKnowledgeBases = vi.fn().mockResolvedValue([])
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
@@ -118,6 +120,9 @@ vi.mock('@/lib/api', () => ({
     }),
     getConversation: (...args: unknown[]) => mockGetConversation(...args),
     sendChatMessage: (...args: unknown[]) => mockSendChatMessage(...args),
+    listKnowledgeBases: (...args: unknown[]) => mockListKnowledgeBases(...args),
+    createKnowledgeBase: vi.fn(),
+    deleteKnowledgeBase: vi.fn(),
   },
   subscribeSSE: vi.fn(() => () => {}),
 }))
@@ -292,5 +297,119 @@ describe('PACT V2 UI Components', () => {
     expect(screen.getByRole('button', { name: /Find more important emails/i })).toBeInTheDocument()
     fireEvent.click(docChip)
     expect(mockSendChatMessage).toHaveBeenCalledWith('cnv_1', 'Make a Google Doc of these fetched emails', 'normal')
+  })
+})
+
+describe('PACT V3 Knowledge & Citations UI', () => {
+  it('renders Knowledge Bases directory cards and inline grounded citations panel in chat', async () => {
+    window.HTMLElement.prototype.scrollIntoView = vi.fn()
+    mockListKnowledgeBases.mockResolvedValue([
+      {
+        id: 'kb_corp',
+        name: 'Enterprise IT & Security Corpus',
+        description: 'Employee handbook and security runbooks.',
+        owner_user_id: 'usr_1',
+        indexing_technique: 'high_quality',
+        chunk_structure: 'hierarchical_model',
+        embedding_provider: 'gemini',
+        embedding_model: 'gemini-embedding-001',
+        embedding_dimension: 1536,
+        retrieval_model: {
+          search_method: 'hybrid_search',
+          reranking_enable: true,
+          reranking_mode: 'weighted_score',
+          top_k: 6,
+          score_threshold_enabled: false,
+          score_threshold: 0,
+          reorder_enabled: true,
+          metadata_filtering_mode: 'automatic',
+        },
+        summary_index_setting: { enable: true },
+        default_sensitivity: 'internal',
+        is_active: true,
+        document_count: 7,
+        total_tokens: 14200,
+        user_relation: 'owner',
+        created_at: '2026-12-09T10:00:00Z',
+        updated_at: '2026-12-09T10:00:00Z',
+      },
+    ])
+
+    const kbView = render(
+      <MemoryRouter>
+        <KnowledgeBasesPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('Enterprise IT & Security Corpus')).toBeInTheDocument()
+    expect(screen.getByText(/Parent-Child/i)).toBeInTheDocument()
+    expect(screen.getByText(/Summary Index/i)).toBeInTheDocument()
+    kbView.unmount()
+
+    mockGetConversation.mockResolvedValue({
+      id: 'cnv_rag',
+      title: 'MFA grace period check',
+      pinned: false,
+      is_archived: false,
+      created_at: '2026-12-09T10:00:00Z',
+      updated_at: '2026-12-09T10:00:00Z',
+      message_count: 2,
+      messages: [
+        {
+          id: 'm_u',
+          conversation_id: 'cnv_rag',
+          role: 'user',
+          content: 'What is the MFA grace period?',
+          artifacts_json: {},
+          created_at: '2026-12-09T10:00:00Z',
+        },
+        {
+          id: 'm_a',
+          conversation_id: 'cnv_rag',
+          role: 'assistant',
+          content: 'Hardware FIDO2 keys must be registered within 14 days [1].',
+          artifacts_json: {
+            citations: [
+              {
+                position: 1,
+                kb_id: 'kb_corp',
+                kb_name: 'Enterprise IT & Security Corpus',
+                document_id: 'kbd_1',
+                document_name: '01_Employee_Handbook_IT_Policy.md',
+                segment_id: 'kbs_1',
+                score: 0.912,
+                sensitivity: 'internal',
+                tainted: false,
+                taint_tags: [],
+                excerpt: 'Hardware FIDO2 security keys are mandatory within 14 days of onboarding.',
+                provenance_id: 'prv_99',
+              },
+            ],
+            knowledge_meta: {
+              filtered_out_security_count: 1,
+              any_tainted: false,
+              max_sensitivity: 'internal',
+              latency_ms: 42.5,
+            },
+          },
+          created_at: '2026-12-09T10:00:01Z',
+        },
+      ],
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/c/cnv_rag']}>
+        <Routes>
+          <Route path="/c/:conversationId" element={<ChatWorkspacePage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const badge = await screen.findByRole('button', { name: '[1]' })
+    expect(screen.getByText(/Grounded Sources \(1\)/i)).toBeInTheDocument()
+    expect(screen.getByText(/1 restricted\/unshared doc\(s\) excluded/i)).toBeInTheDocument()
+
+    fireEvent.click(badge)
+    expect(await screen.findByText('01_Employee_Handbook_IT_Policy.md')).toBeInTheDocument()
+    expect(screen.getByText(/prov=prv_99/i)).toBeInTheDocument()
   })
 })

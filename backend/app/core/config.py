@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "PACT"
-    APP_VERSION: str = "2.0.0"
+    APP_VERSION: str = "3.0.0"
     APP_ENV: str = "development"
     API_PREFIX: str = "/api/v1"
 
@@ -70,6 +70,37 @@ class Settings(BaseSettings):
     RATE_LIMIT_ENABLED: bool = True
     STATIC_FRONTEND_DIR: str = ""
     AUTOMATION_SCHEDULER_ENABLED: bool = True
+
+    # Vector Store & RAG Engine (V3)
+    VECTOR_STORE: str = "pgvector"
+    PGVECTOR_DIMENSION: int = 1536
+    PGVECTOR_HNSW_M: int = 16
+    PGVECTOR_HNSW_EF_CONSTRUCTION: int = 64
+    QDRANT_URL: str = ""
+    QDRANT_API_KEY: str = ""
+
+    # Embeddings (Gemini primary -> Ollama / OpenAI / deterministic fallback)
+    EMBEDDING_PROVIDER: str = "gemini"
+    GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
+    GEMINI_EMBEDDING_DIMENSIONS: int = 1536
+    OLLAMA_EMBEDDING_MODEL: str = "nomic-embed-text"
+    OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
+
+    # Reranking & Post-Processing
+    RERANK_DEFAULT_MODE: str = "weighted_score"
+    RERANK_PROVIDER: str = ""
+    RERANK_API_KEY: str = ""
+    RERANK_MODEL: str = ""
+    RAG_REORDER_ENABLED: bool = True
+
+    # Ingestion Storage & Optional Malware Admission Scan
+    RAG_STORAGE_BACKEND: str = "local"
+    RAG_STORAGE_LOCAL_PATH: str = "/tmp/pact_knowledge"
+    RAG_MAX_UPLOAD_MB: int = 25
+    ENABLE_FILE_SCAN: bool = False
+    FILE_SCAN_PROVIDER: str = ""
+    FILE_SCAN_API_URL: str = ""
+    FILE_SCAN_API_KEY: str = ""
 
     @property
     def is_production(self) -> bool:

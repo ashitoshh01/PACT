@@ -1,5 +1,19 @@
 from app.models.automation import Automation, AutomationRun
 from app.models.conversation import Conversation, Message
+from app.models.knowledge import (
+    KBChildChunk,
+    KBDocument,
+    KBDocumentMetadataBinding,
+    KBDocumentSegment,
+    KBEmbeddingCache,
+    KBKeywordTable,
+    KBMetadataField,
+    KBProcessRule,
+    KBRetrievalQuery,
+    KBSegmentSummary,
+    KBUploadFile,
+    KnowledgeBase,
+)
 from app.models.oauth import OAuthConnection
 from app.models.rebac import (
     AccessShareRequest,
@@ -50,4 +64,16 @@ __all__ = [
     "Notification",
     "DataProvenanceRecord",
     "TrainingTrace",
+    "KnowledgeBase",
+    "KBProcessRule",
+    "KBUploadFile",
+    "KBDocument",
+    "KBDocumentSegment",
+    "KBChildChunk",
+    "KBSegmentSummary",
+    "KBKeywordTable",
+    "KBEmbeddingCache",
+    "KBMetadataField",
+    "KBDocumentMetadataBinding",
+    "KBRetrievalQuery",
 ]

@@ -11,6 +11,7 @@ from app.api.serializers import serialize_incident
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.automation import Automation
+from app.models.knowledge import KBDocument, KBRetrievalQuery
 from app.models.oauth import OAuthConnection
 from app.models.rebac import AccessShareRequest
 from app.models.security import AuditLog, Event, Incident, SecurityDecision
@@ -267,6 +268,38 @@ async def workspace_data_overview(
         .order_by(Task.created_at.desc())
         .all()
     )
+    accessible_kb_ids = [
+        r["external_id"]
+        for r in accessible
+        if r.get("resource_type") == "knowledge_base" and not r.get("blocked_by_rbac_ceiling")
+    ]
+    if current_user.role == "security_admin":
+        kb_docs = db.query(KBDocument).filter(KBDocument.archived.is_(False)).all()
+        kb_queries = db.query(KBRetrievalQuery).all()
+        escalations_q = db.query(AuditLog).filter(AuditLog.event_type == "KNOWLEDGE_SECURITY_ESCALATION")
+    else:
+        kb_docs = (
+            db.query(KBDocument)
+            .filter(KBDocument.kb_id.in_(accessible_kb_ids), KBDocument.archived.is_(False))
+            .all()
+            if accessible_kb_ids
+            else []
+        )
+        kb_queries = (
+            db.query(KBRetrievalQuery).filter(KBRetrievalQuery.kb_id.in_(accessible_kb_ids)).all()
+            if accessible_kb_ids
+            else []
+        )
+        escalations_q = db.query(AuditLog).filter(
+            AuditLog.event_type == "KNOWLEDGE_SECURITY_ESCALATION",
+            AuditLog.user_id == current_user.id,
+        )
+    escalation_rows = escalations_q.order_by(AuditLog.created_at.desc()).limit(10).all()
+    injection_flagged_docs = sum(
+        1 for d in kb_docs if bool((d.doc_metadata_json or {}).get("is_injection_suspect"))
+    )
+    blocked_retrieval_count = sum(int(q.filtered_out_security_count or 0) for q in kb_queries)
+
     return {
         "llm_status": llm_status,
         "google_connected": bool(oauth and oauth.status == "CONNECTED"),
@@ -274,6 +307,25 @@ async def workspace_data_overview(
         "accessible_resources": accessible,
         "pending_incoming_shares": pending_incoming,
         "active_automations_count": active_automations,
+        "knowledge_bases_count": len(accessible_kb_ids),
+        "rag_security_telemetry": {
+            "total_kb_documents": len(kb_docs),
+            "injection_flagged_docs": injection_flagged_docs,
+            "total_kb_queries": len(kb_queries),
+            "blocked_retrieval_count": blocked_retrieval_count,
+            "escalations_count": escalations_q.count(),
+            "recent_escalations": [
+                {
+                    "id": e.id,
+                    "document_id": e.resource_id,
+                    "summary": e.summary,
+                    "risk_score": e.risk_score,
+                    "reason_codes": list(e.reason_codes or []),
+                    "created_at": e.created_at.isoformat(),
+                }
+                for e in escalation_rows
+            ],
+        },
         "contained_tasks": [
             {
                 "id": t.id,

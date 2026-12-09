@@ -112,6 +112,17 @@ def _extract_resource_id(tool_name: str, args: dict[str, Any], user_email: str) 
         return f"mailbox:{user_email}"
     if tool_name in ("gmail.send_message", "gmail.create_draft"):
         return str(args.get("to") or user_email)
+    if tool_name == "knowledge.list_bases":
+        return "KB_LIST"
+    if tool_name in ("knowledge.retrieve_context", "knowledge.search_documents"):
+        if args.get("document_id"):
+            return str(args["document_id"])
+        kb_ids = [str(x).strip() for x in (args.get("kb_ids") or []) if str(x).strip()]
+        if args.get("kb_id"):
+            kb_ids.append(str(args["kb_id"]).strip())
+        if len(kb_ids) == 1:
+            return kb_ids[0]
+        return "KB_ALL"
     return str(
         args.get("document_id")
         or args.get("spreadsheet_id")
@@ -209,6 +220,19 @@ def _record_step_provenance(
             trust_label = "UNTRUSTED_EXTERNAL"
             tainted = True
         source_id = ext_id or step.step_key
+    elif step.tool_name in ("knowledge.retrieve_context", "knowledge.search_documents"):
+        source_type = "knowledge_base"
+        cits = result.get("citations") or []
+        source_id = str(cits[0].get("document_id") if cits else (step.arguments or {}).get("kb_id") or "KB_ALL")
+        if result.get("any_tainted"):
+            trust_label = "UNTRUSTED_EXTERNAL"
+            tainted = True
+        max_sens = str(result.get("max_sensitivity") or "internal")
+        if _SENSITIVITY_RANKS.get(max_sens, 1) > _SENSITIVITY_RANKS.get(classification, 1):
+            classification = max_sens
+    elif step.tool_name == "knowledge.list_bases":
+        source_type = "knowledge_base"
+        source_id = "KB_LIST"
     elif step.tool_name.startswith("transform."):
         source_type = "transform"
         if inspect_untrusted_text(result)["tainted"]:
@@ -265,6 +289,8 @@ def _sync_assistant_chat_message(
     *,
     fetch_summary: Optional[dict[str, Any]] = None,
     suggested_actions: Optional[list[dict[str, str]]] = None,
+    citations: Optional[list[dict[str, Any]]] = None,
+    knowledge_meta: Optional[dict[str, Any]] = None,
 ) -> None:
     """Update the assistant chat message linked to this task so conversation history stays live."""
     if not task.conversation_id:
@@ -279,6 +305,10 @@ def _sync_assistant_chat_message(
         payload["fetch_summary"] = fetch_summary
     if suggested_actions:
         payload["suggested_actions"] = suggested_actions
+    if citations:
+        payload["citations"] = citations
+    if knowledge_meta:
+        payload["knowledge_meta"] = knowledge_meta
 
     if msg is None:
         msg = Message(
@@ -299,7 +329,7 @@ def _sync_assistant_chat_message(
             msg.content = "Action paused: explicit TaskIntentContract scope amendment is required."
         else:
             msg.content = f"Task status: {task.status}"
-        if artifacts or fetch_summary is not None or suggested_actions:
+        if artifacts or fetch_summary is not None or suggested_actions or citations:
             msg.artifacts_json = payload
     conv = db.get(Conversation, task.conversation_id)
     if conv:
@@ -318,6 +348,7 @@ async def ensure_task_plan(
     conv_ctx = build_conversation_context(
         db, conversation_id=task.conversation_id, current_task_id=task.id
     )
+    pinned_kb_ids = list((task.task_scope or {}).get("pinned_kb_ids") or [])
     if not task.intent_contract_json:
         contract, catalog = build_task_contract_and_catalog(
             db,
@@ -325,9 +356,10 @@ async def ensure_task_plan(
             user=user,
             prompt=task.description,
             conversation_id=task.conversation_id,
+            pinned_kb_ids=pinned_kb_ids or None,
         )
         task.intent_contract_json = contract
-        task.task_scope = contract
+        task.task_scope = {**contract, "pinned_kb_ids": pinned_kb_ids}
     else:
         _, catalog = build_task_contract_and_catalog(
             db,
@@ -335,6 +367,7 @@ async def ensure_task_plan(
             user=user,
             prompt=task.description,
             conversation_id=task.conversation_id,
+            pinned_kb_ids=pinned_kb_ids or None,
         )
 
     if task.steps:
@@ -354,6 +387,7 @@ async def ensure_task_plan(
         conversation_id=task.conversation_id,
         conversation_context=conv_ctx,
         force_deterministic=force_deterministic,
+        pinned_kb_ids=pinned_kb_ids or None,
     )
     task.llm_provider_used = provider_used
     if not task.title or task.title == "Untitled Task":
@@ -731,6 +765,9 @@ async def run_task_to_completion(
                 user_id=user.id,
                 environment="protected",
                 task_id=task.id,
+                step_id=next_step.id,
+                intent_contract=task.intent_contract_json or {},
+                contract_amendments=task.contract_amendments_json or [],
             )
         except Exception as exc:
             next_step.status = "FAILED"
@@ -924,12 +961,28 @@ async def run_task_to_completion(
             task.final_output = _build_deterministic_final_output(all_steps, artifacts, blocked_count)
 
     task.completed_at = utcnow()
+    all_citations: list[dict[str, Any]] = []
+    knowledge_meta: Optional[dict[str, Any]] = None
+    for s in all_steps:
+        if s.status == "COMPLETED" and s.tool_name in ("knowledge.retrieve_context", "knowledge.search_documents"):
+            out = s.output_json or {}
+            if out.get("citations"):
+                all_citations.extend(out["citations"])
+            knowledge_meta = {
+                "filtered_out_security_count": out.get("filtered_out_security_count", 0),
+                "any_tainted": bool(out.get("any_tainted")),
+                "latency_ms": out.get("latency_ms", 0),
+                "metadata_filter_applied": bool(out.get("metadata_filter_applied")),
+            }
+
     _sync_assistant_chat_message(
         db,
         task,
         artifacts,
         fetch_summary=fetch_summary,
         suggested_actions=suggested_actions,
+        citations=all_citations or None,
+        knowledge_meta=knowledge_meta,
     )
     emit_event(
         db,
@@ -960,6 +1013,10 @@ def _format_step_summary(tool_name: str, result: dict[str, Any]) -> str:
         return f"Sent email to {result.get('to', '')}"
     if tool_name == "drive.list_files":
         return f"Listed {result.get('count', 0)} Google Drive file(s)"
+    if tool_name in ("knowledge.retrieve_context", "knowledge.search_documents"):
+        return f"Retrieved {result.get('count', 0)} grounded Knowledge Base segment(s)"
+    if tool_name == "knowledge.list_bases":
+        return f"Listed {result.get('count', 0)} accessible Knowledge Base(s)"
     return f"Completed {tool_name}"
 
 
@@ -972,7 +1029,26 @@ def _build_deterministic_final_output(
     for s in steps:
         if s.status == "COMPLETED":
             out = s.output_json or {}
-            if out.get("summary"):
+            if s.tool_name in ("knowledge.retrieve_context", "knowledge.search_documents"):
+                cits = out.get("citations") or []
+                if cits:
+                    lines.append(f"Retrieved **{len(cits)}** grounded source(s) matching `{out.get('query', '')}`:\n")
+                    for c in cits[:6]:
+                        pos = c.get("position", "?")
+                        doc_name = c.get("document_name", "Document")
+                        kb_name = c.get("kb_name", "KB")
+                        snippet = str(c.get("answer") or c.get("summary") or c.get("content") or "").replace("\n", " ")[:280]
+                        taint_note = " *(Untrusted/Tainted source)*" if c.get("tainted") else ""
+                        lines.append(f"- **[{pos}] {doc_name}** ({kb_name}){taint_note}: {snippet}")
+                else:
+                    filtered = out.get("filtered_out_security_count", 0)
+                    if filtered:
+                        lines.append(
+                            f"No accessible Knowledge Base records matched your query ({filtered} record(s) filtered by PACT 4D security)."
+                        )
+                    else:
+                        lines.append("No Knowledge Base records matched your query.")
+            elif out.get("summary"):
                 lines.append(str(out["summary"]))
             elif s.tool_name != "transform.summarize_records" and s.result_summary:
                 lines.append(f"- {s.result_summary}")

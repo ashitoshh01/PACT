@@ -181,6 +181,7 @@ def build_frozen_intent_contract(
     role_profile: RoleProfile,
     accessible_resources: list[dict[str, Any]],
     connected_google_email: Optional[str] = None,
+    pinned_kb_ids: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Deterministically build and freeze an immutable TaskIntentContract before execution."""
     lower = (prompt or "").lower()
@@ -200,6 +201,22 @@ def build_frozen_intent_contract(
         addr = match.strip().lower()
         if addr not in allowed_destinations:
             allowed_destinations.append(addr)
+
+    # Knowledge Base contract scope: if specific KBs are pinned in composer/prompt, lock to those;
+    # otherwise expose accessible KBs + KB_ALL/KB_LIST for read retrieval.
+    pinned = [str(k).strip() for k in (pinned_kb_ids or []) if str(k).strip()]
+    if pinned:
+        for kb_id in pinned:
+            allowed_resources.extend([kb_id, f"kb:{kb_id}"])
+        allowed_resources.append("KB_LIST")
+    else:
+        allowed_resources.extend(["KB_LIST", "KB_ALL"])
+        for res in accessible_resources:
+            if res.get("resource_type") in ("knowledge_base", "kb_document") and not res.get("blocked_by_rbac_ceiling"):
+                ext_id = str(res["external_id"])
+                allowed_resources.append(ext_id)
+                if res.get("resource_type") == "knowledge_base":
+                    allowed_resources.append(f"kb:{ext_id}")
 
     # Match accessible resources mentioned by ID or title in user's prompt
     for res in accessible_resources:
@@ -429,8 +446,8 @@ def verify_against_contract(
                     f"Recipient '{addr}' was not in the frozen TaskIntentContract destinations.",
                 )
 
-    # Resource check for Google Docs/Sheets/Folders/Mailboxes (no exemptions for NEW_*/DRIVE_*)
-    if resource_type in ("google_doc", "google_sheet", "drive_folder", "mailbox"):
+    # Resource check for Google Docs/Sheets/Folders/Mailboxes/Knowledge Bases (no exemptions for NEW_*/DRIVE_*)
+    if resource_type in ("google_doc", "google_sheet", "drive_folder", "mailbox", "knowledge_base", "kb_document"):
         allowed_res = set(contract.get("allowed_resources") or [])
         amended_res = {
             a.get("added_resource_id")
@@ -438,12 +455,15 @@ def verify_against_contract(
             if a.get("added_resource_id")
         }
         created_res = set(contract.get("created_resources") or [])
+        candidate_keys = {resource_id}
+        if resource_type == "knowledge_base" and resource_id:
+            candidate_keys.add(f"kb:{resource_id}")
         if (
             not resource_id
-            or (
-                resource_id not in allowed_res
-                and resource_id not in amended_res
-                and resource_id not in created_res
+            or not (
+                (candidate_keys & allowed_res)
+                or (candidate_keys & amended_res)
+                or (candidate_keys & created_res)
             )
         ):
             return (

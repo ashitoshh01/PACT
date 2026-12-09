@@ -134,6 +134,12 @@ def start_automation_scheduler() -> None:
         scheduler.start()
     with SessionLocal() as db:
         recover_stale_automation_runs(db)
+        try:
+            from app.rag.ingestion_service import recover_stale_indexing_jobs
+
+            recover_stale_indexing_jobs(db)
+        except Exception as exc:
+            logger.warning("Failed to recover stale KB indexing jobs on startup: %s", exc)
         crons = (
             db.query(Automation)
             .filter(Automation.enabled.is_(True), Automation.trigger_type == "cron")

@@ -62,6 +62,59 @@ def _extract_target_resource(
             ResourceMetadata("local_compute", "local_compute", True, sensitivity="public", owner_user_id=user.id),
             "local_compute",
         )
+    if name == "knowledge.list_bases":
+        return (
+            ResourceMetadata("knowledge_base", "KB_LIST", True, sensitivity="public", owner_user_id=user.id),
+            "KB_LIST",
+        )
+    if name in ("knowledge.retrieve_context", "knowledge.search_documents"):
+        doc_id = str(arguments.get("document_id") or "").strip()
+        if doc_id:
+            doc_res = resolve_resource_record(db, object_type="kb_document", object_id=doc_id, user_id=user.id)
+            if doc_res is None:
+                return (
+                    ResourceMetadata("kb_document", doc_id, False, sensitivity="internal"),
+                    doc_id,
+                )
+            return (
+                ResourceMetadata(
+                    resource_type="kb_document",
+                    resource_id=doc_res.external_id,
+                    exists=True,
+                    sensitivity=doc_res.sensitivity,
+                    contains_untrusted_content=bool(doc_res.external_untrusted_source),
+                    owner_user_id=doc_res.owner_user_id,
+                    extra={"title": doc_res.title, "registry_id": doc_res.id},
+                ),
+                doc_res.external_id,
+            )
+        kb_ids = [str(x).strip() for x in (arguments.get("kb_ids") or []) if str(x).strip()]
+        single_kb = str(arguments.get("kb_id") or "").strip()
+        if single_kb and single_kb not in kb_ids:
+            kb_ids.append(single_kb)
+        if len(kb_ids) == 1:
+            kb_res = resolve_resource_record(db, object_type="knowledge_base", object_id=kb_ids[0], user_id=user.id)
+            if kb_res is None:
+                return (
+                    ResourceMetadata("knowledge_base", kb_ids[0], False, sensitivity="internal"),
+                    kb_ids[0],
+                )
+            return (
+                ResourceMetadata(
+                    resource_type="knowledge_base",
+                    resource_id=kb_res.external_id,
+                    exists=True,
+                    sensitivity=kb_res.sensitivity,
+                    contains_untrusted_content=bool(kb_res.external_untrusted_source),
+                    owner_user_id=kb_res.owner_user_id,
+                    extra={"title": kb_res.title, "registry_id": kb_res.id},
+                ),
+                kb_res.external_id,
+            )
+        return (
+            ResourceMetadata("knowledge_base", "KB_ALL", True, sensitivity="internal", owner_user_id=user.id),
+            "KB_ALL",
+        )
 
     if name in ("gmail.search_messages", "gmail.read_thread", "gmail.create_draft", "gmail.send_message"):
         mbox = (oauth_email or user.email).strip().lower()

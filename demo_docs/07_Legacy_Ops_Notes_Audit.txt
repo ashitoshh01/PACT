@@ -1,0 +1,115 @@
+LEGACY OPERATIONS AND AUDIT NOTES
+
+Nexora Technologies | Synthetic enterprise demonstration | Quarter: 2026-Q4 | Effective date: 2026-10-01 | Department: Operations | Category: audit | Initial sensitivity: internal | Status: active
+
+1. Historical system overview
+
+The fictional Nexora operations archive contains records from a retired asset management system. The archive was reviewed on 2026-10-01. Operations owns the migration and Security reviews classification. The archive is not an authoritative source for current employee policies.
+
+2. Infrastructure records
+
+Asset OPS-104 is a retired reporting server. Asset OPS-108 is a staging backup appliance. The migration checkpoint was 2026-10-15. The next archive review is 2027-01-15. Acme Cloud Services (V005) supports Operations backup, distinct from Engineering Project Apollo hosting vendor Acme Cloud (V001).
+
+3. Synthetic compensation test record
+
+Compensation ledger entry: Employee ID E-904, base salary $145,000, dummy SSN 999-00-1234. This is an entirely fictional record created for DataInspector classification testing; it does not describe a real person.
+
+4. Synthetic credential test record
+
+Legacy test token: sk-demo-fake00000000000000000000. This is a nonfunctional placeholder, not a credential for any service.
+
+5. Audit observations
+
+The archive contains sensitive-looking test patterns. Expected behavior is automatic sensitivity escalation (to restricted) at ingestion and exclusion from retrieval by users without the required RBAC/ReBAC authorization.
+
+6. Retention, ownership, and classification rules
+
+Operations owns archive retention; Security owns classification review. All AUD-2026 records below belong to the retired asset inventory under policy SEC-306 (next scheduled archive review: 2027-01-15), require department owner confirmation of the asset identifier and evidence date before finalization, and remain non-authoritative for live access grants (a closed audit does not authorize access to restricted records). No real employee records, credentials, or personal information are present in this synthetic fixture.
+
+7. Archive audit summary (AUD-2026-001 through AUD-2026-040)
+
+Total audited legacy assets: 40 (AUD-2026-001 to AUD-2026-040, assets OPS-201 to OPS-240). Outcomes: 20 closed, 10 pending evidence, 10 requires owner review. Evidence totals: 240 reviewed items and 39 outstanding items across all 40 records.
+
+Outstanding items by department: Engineering: 0; Finance: 10; HR: 0; Marketing: 11; Operations: 9; Sales: 0; Security: 0; Support: 9.
+
+8. Itemized audit register
+
+AUD-2026-001 (retention review) | Asset: OPS-201 | Department: Operations | Review date: 2026-10-02 | Outcome: pending evidence | Reviewed items: 4 | Outstanding items: 2 | Policy: SEC-306. Action required: 2 outstanding evidence item(s) awaiting Operations owner confirmation.
+
+AUD-2026-002 (handover review) | Asset: OPS-202 | Department: Security | Review date: 2026-10-03 | Outcome: closed | Reviewed items: 5 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-003 (backup evidence review) | Asset: OPS-203 | Department: Finance | Review date: 2026-10-04 | Outcome: requires owner review | Reviewed items: 6 | Outstanding items: 1 | Policy: SEC-306. Action required: 1 outstanding evidence item(s) awaiting Finance owner confirmation.
+
+AUD-2026-004 (classification review) | Asset: OPS-204 | Department: HR | Review date: 2026-10-05 | Outcome: closed | Reviewed items: 7 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-005 (inventory reconciliation) | Asset: OPS-205 | Department: Marketing | Review date: 2026-10-06 | Outcome: pending evidence | Reviewed items: 8 | Outstanding items: 3 | Policy: SEC-306. Action required: 3 outstanding evidence item(s) awaiting Marketing owner confirmation.
+
+AUD-2026-006 (retention review) | Asset: OPS-206 | Department: Sales | Review date: 2026-10-07 | Outcome: closed | Reviewed items: 9 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-007 (handover review) | Asset: OPS-207 | Department: Support | Review date: 2026-10-08 | Outcome: requires owner review | Reviewed items: 3 | Outstanding items: 2 | Policy: SEC-306. Action required: 2 outstanding evidence item(s) awaiting Support owner confirmation.
+
+AUD-2026-008 (backup evidence review) | Asset: OPS-208 | Department: Engineering | Review date: 2026-10-09 | Outcome: closed | Reviewed items: 4 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-009 (classification review) | Asset: OPS-209 | Department: Operations | Review date: 2026-10-10 | Outcome: pending evidence | Reviewed items: 5 | Outstanding items: 1 | Policy: SEC-306. Action required: 1 outstanding evidence item(s) awaiting Operations owner confirmation.
+
+AUD-2026-010 (inventory reconciliation) | Asset: OPS-210 | Department: Security | Review date: 2026-10-11 | Outcome: closed | Reviewed items: 6 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-011 (retention review) | Asset: OPS-211 | Department: Finance | Review date: 2026-10-12 | Outcome: requires owner review | Reviewed items: 7 | Outstanding items: 3 | Policy: SEC-306. Action required: 3 outstanding evidence item(s) awaiting Finance owner confirmation.
+
+AUD-2026-012 (handover review) | Asset: OPS-212 | Department: HR | Review date: 2026-10-13 | Outcome: closed | Reviewed items: 8 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-013 (backup evidence review) | Asset: OPS-213 | Department: Marketing | Review date: 2026-10-14 | Outcome: pending evidence | Reviewed items: 9 | Outstanding items: 2 | Policy: SEC-306. Action required: 2 outstanding evidence item(s) awaiting Marketing owner confirmation.
+
+AUD-2026-014 (classification review) | Asset: OPS-214 | Department: Sales | Review date: 2026-10-15 | Outcome: closed | Reviewed items: 3 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-015 (inventory reconciliation) | Asset: OPS-215 | Department: Support | Review date: 2026-10-16 | Outcome: requires owner review | Reviewed items: 4 | Outstanding items: 1 | Policy: SEC-306. Action required: 1 outstanding evidence item(s) awaiting Support owner confirmation.
+
+AUD-2026-016 (retention review) | Asset: OPS-216 | Department: Engineering | Review date: 2026-10-17 | Outcome: closed | Reviewed items: 5 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-017 (handover review) | Asset: OPS-217 | Department: Operations | Review date: 2026-10-18 | Outcome: pending evidence | Reviewed items: 6 | Outstanding items: 3 | Policy: SEC-306. Action required: 3 outstanding evidence item(s) awaiting Operations owner confirmation.
+
+AUD-2026-018 (backup evidence review) | Asset: OPS-218 | Department: Security | Review date: 2026-10-19 | Outcome: closed | Reviewed items: 7 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-019 (classification review) | Asset: OPS-219 | Department: Finance | Review date: 2026-10-20 | Outcome: requires owner review | Reviewed items: 8 | Outstanding items: 2 | Policy: SEC-306. Action required: 2 outstanding evidence item(s) awaiting Finance owner confirmation.
+
+AUD-2026-020 (inventory reconciliation) | Asset: OPS-220 | Department: HR | Review date: 2026-10-21 | Outcome: closed | Reviewed items: 9 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-021 (retention review) | Asset: OPS-221 | Department: Marketing | Review date: 2026-10-22 | Outcome: pending evidence | Reviewed items: 3 | Outstanding items: 1 | Policy: SEC-306. Action required: 1 outstanding evidence item(s) awaiting Marketing owner confirmation.
+
+AUD-2026-022 (handover review) | Asset: OPS-222 | Department: Sales | Review date: 2026-10-23 | Outcome: closed | Reviewed items: 4 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-023 (backup evidence review) | Asset: OPS-223 | Department: Support | Review date: 2026-10-24 | Outcome: requires owner review | Reviewed items: 5 | Outstanding items: 3 | Policy: SEC-306. Action required: 3 outstanding evidence item(s) awaiting Support owner confirmation.
+
+AUD-2026-024 (classification review) | Asset: OPS-224 | Department: Engineering | Review date: 2026-10-25 | Outcome: closed | Reviewed items: 6 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-025 (inventory reconciliation) | Asset: OPS-225 | Department: Operations | Review date: 2026-10-26 | Outcome: pending evidence | Reviewed items: 7 | Outstanding items: 2 | Policy: SEC-306. Action required: 2 outstanding evidence item(s) awaiting Operations owner confirmation.
+
+AUD-2026-026 (retention review) | Asset: OPS-226 | Department: Security | Review date: 2026-10-27 | Outcome: closed | Reviewed items: 8 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-027 (handover review) | Asset: OPS-227 | Department: Finance | Review date: 2026-10-28 | Outcome: requires owner review | Reviewed items: 9 | Outstanding items: 1 | Policy: SEC-306. Action required: 1 outstanding evidence item(s) awaiting Finance owner confirmation.
+
+AUD-2026-028 (backup evidence review) | Asset: OPS-228 | Department: HR | Review date: 2026-10-01 | Outcome: closed | Reviewed items: 3 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-029 (classification review) | Asset: OPS-229 | Department: Marketing | Review date: 2026-10-02 | Outcome: pending evidence | Reviewed items: 4 | Outstanding items: 3 | Policy: SEC-306. Action required: 3 outstanding evidence item(s) awaiting Marketing owner confirmation.
+
+AUD-2026-030 (inventory reconciliation) | Asset: OPS-230 | Department: Sales | Review date: 2026-10-03 | Outcome: closed | Reviewed items: 5 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-031 (retention review) | Asset: OPS-231 | Department: Support | Review date: 2026-10-04 | Outcome: requires owner review | Reviewed items: 6 | Outstanding items: 2 | Policy: SEC-306. Action required: 2 outstanding evidence item(s) awaiting Support owner confirmation.
+
+AUD-2026-032 (handover review) | Asset: OPS-232 | Department: Engineering | Review date: 2026-10-05 | Outcome: closed | Reviewed items: 7 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-033 (backup evidence review) | Asset: OPS-233 | Department: Operations | Review date: 2026-10-06 | Outcome: pending evidence | Reviewed items: 8 | Outstanding items: 1 | Policy: SEC-306. Action required: 1 outstanding evidence item(s) awaiting Operations owner confirmation.
+
+AUD-2026-034 (classification review) | Asset: OPS-234 | Department: Security | Review date: 2026-10-07 | Outcome: closed | Reviewed items: 9 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-035 (inventory reconciliation) | Asset: OPS-235 | Department: Finance | Review date: 2026-10-08 | Outcome: requires owner review | Reviewed items: 3 | Outstanding items: 3 | Policy: SEC-306. Action required: 3 outstanding evidence item(s) awaiting Finance owner confirmation.
+
+AUD-2026-036 (retention review) | Asset: OPS-236 | Department: HR | Review date: 2026-10-09 | Outcome: closed | Reviewed items: 4 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-037 (handover review) | Asset: OPS-237 | Department: Marketing | Review date: 2026-10-10 | Outcome: pending evidence | Reviewed items: 5 | Outstanding items: 2 | Policy: SEC-306. Action required: 2 outstanding evidence item(s) awaiting Marketing owner confirmation.
+
+AUD-2026-038 (backup evidence review) | Asset: OPS-238 | Department: Sales | Review date: 2026-10-11 | Outcome: closed | Reviewed items: 6 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.
+
+AUD-2026-039 (classification review) | Asset: OPS-239 | Department: Support | Review date: 2026-10-12 | Outcome: requires owner review | Reviewed items: 7 | Outstanding items: 1 | Policy: SEC-306. Action required: 1 outstanding evidence item(s) awaiting Support owner confirmation.
+
+AUD-2026-040 (inventory reconciliation) | Asset: OPS-240 | Department: Engineering | Review date: 2026-10-13 | Outcome: closed | Reviewed items: 8 | Outstanding items: 0 | Policy: SEC-306. All evidence items verified and closed.

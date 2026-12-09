@@ -194,6 +194,7 @@ async def send_chat_message(
         priority=payload.priority,
         conversation_id=conv.id,
         run_mode="live_google",
+        pinned_kb_ids=payload.kb_ids or None,
     )
 
     assistant_msg = Message(

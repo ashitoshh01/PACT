@@ -262,6 +262,35 @@ export interface SuggestedActionItem {
   kind?: string
 }
 
+export interface CitationItem {
+  position: number
+  kb_id: string
+  kb_name: string
+  document_id: string
+  document_name: string
+  segment_id: string
+  score: number
+  vector_score?: number | null
+  keyword_score?: number | null
+  fts_score?: number | null
+  sensitivity: string
+  tainted: boolean
+  taint_tags: string[]
+  excerpt: string
+  answer?: string | null
+  summary?: string | null
+  child_chunks?: Array<{ id?: string; content: string; score?: number; position?: number }>
+  provenance_id?: string | null
+  web_view_link?: string | null
+}
+
+export interface KnowledgeMeta {
+  filtered_out_security_count: number
+  any_tainted: boolean
+  max_sensitivity: string
+  latency_ms?: number
+}
+
 export interface ChatMessage {
   id: string
   conversation_id: string
@@ -272,6 +301,8 @@ export interface ChatMessage {
     items?: ChatArtifact[]
     fetch_summary?: FetchSummaryPayload | null
     suggested_actions?: SuggestedActionItem[]
+    citations?: CitationItem[]
+    knowledge_meta?: KnowledgeMeta | null
   }
   task?: TaskDetail | null
   created_at: string
@@ -472,6 +503,22 @@ export interface NotificationItem {
   created_at: string
 }
 
+export interface RagSecurityTelemetry {
+  total_kb_documents: number
+  injection_flagged_docs: number
+  total_kb_queries: number
+  blocked_retrieval_count: number
+  escalations_count: number
+  recent_escalations: Array<{
+    id: string
+    document_id: string
+    summary: string
+    risk_score: number
+    reason_codes: string[]
+    created_at: string
+  }>
+}
+
 export interface WorkspaceData {
   llm_status: LLMStatus
   google_connected: boolean
@@ -479,6 +526,8 @@ export interface WorkspaceData {
   accessible_resources: AccessibleResource[]
   pending_incoming_shares: number
   active_automations_count: number
+  knowledge_bases_count?: number
+  rag_security_telemetry?: RagSecurityTelemetry | null
   contained_tasks: Array<{
     id: string
     title: string
@@ -493,4 +542,200 @@ export interface IncidentDetailBundle {
   actions: Record<string, AgentAction>
   decisions: Record<string, SecurityDecision>
   events: Record<string, TaskEvent>
+}
+
+export interface RetrievalSettingsConfig {
+  search_method: 'hybrid_search' | 'semantic_search' | 'full_text_search' | 'keyword_search'
+  reranking_enable: boolean
+  reranking_mode: 'weighted_score' | 'reranking_model'
+  reranking_model?: { reranking_provider_name: string; reranking_model_name: string }
+  weights?: {
+    weight_type?: string
+    vector_setting?: { vector_weight: number; embedding_provider_name?: string; embedding_model_name?: string }
+    keyword_setting?: { keyword_weight: number }
+  }
+  top_k: number
+  score_threshold_enabled: boolean
+  score_threshold: number
+  reorder_enabled: boolean
+  metadata_filtering_mode: 'disabled' | 'manual' | 'automatic'
+}
+
+export interface SummaryIndexSettingConfig {
+  enable: boolean
+  model_name?: string | null
+  summary_prompt?: string | null
+}
+
+export interface KnowledgeBase {
+  id: string
+  name: string
+  description: string
+  owner_user_id: string
+  resource_registry_id?: string | null
+  indexing_technique: 'high_quality' | 'economy'
+  chunk_structure: 'text_model' | 'qa_model' | 'hierarchical_model'
+  embedding_provider: string
+  embedding_model: string
+  embedding_dimension: number
+  retrieval_model: RetrievalSettingsConfig
+  summary_index_setting: SummaryIndexSettingConfig
+  default_sensitivity: 'public' | 'internal' | 'confidential' | 'restricted'
+  is_active: boolean
+  document_count: number
+  total_tokens: number
+  user_relation: string
+  created_at: string
+  updated_at: string
+}
+
+export interface KBDocument {
+  id: string
+  kb_id: string
+  resource_registry_id?: string | null
+  position: number
+  data_source_type: string
+  source_external_id?: string | null
+  name: string
+  doc_form: 'text_model' | 'qa_model' | 'hierarchical_model' | string
+  doc_language: string
+  doc_metadata: Record<string, unknown>
+  indexing_status: string
+  status_stage_timestamps: Record<string, string>
+  word_count: number
+  tokens: number
+  error_message?: string | null
+  enabled: boolean
+  archived: boolean
+  sensitivity: string
+  is_injection_suspect: boolean
+  external_untrusted_source: boolean
+  web_view_link?: string | null
+  segment_count: number
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+export interface KBChildChunk {
+  id: string
+  kb_id: string
+  document_id: string
+  segment_id: string
+  position: number
+  content: string
+  word_count: number
+  index_node_id: string
+  type: string
+  created_at: string
+}
+
+export interface KBSegment {
+  id: string
+  kb_id: string
+  document_id: string
+  position: number
+  content: string
+  answer?: string | null
+  word_count: number
+  tokens: number
+  keywords: string[]
+  index_node_id: string
+  hit_count: number
+  enabled: boolean
+  status: string
+  security_flags: Record<string, unknown>
+  summary?: string | null
+  child_chunks: KBChildChunk[]
+  created_at: string
+  updated_at: string
+}
+
+export interface KBMetadataField {
+  id: string
+  kb_id: string
+  name: string
+  type: 'string' | 'number' | 'time' | string
+  created_by: string
+  created_at: string
+}
+
+export interface MetadataCondition {
+  name: string
+  comparison_operator: string
+  value?: unknown
+}
+
+export interface MetadataFilteringCondition {
+  logical_operator: 'and' | 'or'
+  conditions: MetadataCondition[]
+}
+
+export interface HitTestingHit {
+  position: number
+  kb_id: string
+  kb_name: string
+  document_id: string
+  document_name: string
+  segment_id: string
+  score: number
+  vector_score?: number | null
+  keyword_score?: number | null
+  fts_score?: number | null
+  sensitivity: string
+  tainted: boolean
+  taint_tags: string[]
+  content: string
+  answer?: string | null
+  summary?: string | null
+  child_chunks: Array<{ id?: string; content: string; score?: number; position?: number }>
+  provenance_id?: string | null
+  web_view_link?: string | null
+}
+
+export interface HitTestingResponse {
+  query: string
+  kb_id: string
+  hits: HitTestingHit[]
+  filtered_out_security_count: number
+  any_tainted: boolean
+  max_sensitivity: string
+  metadata_filter_applied: boolean
+  metadata_conditions?: Record<string, unknown> | null
+  latency_ms: number
+}
+
+export interface IndexingEstimateResponse {
+  total_segments: number
+  total_words: number
+  total_tokens: number
+  chunk_structure: string
+  preview: Array<{
+    position: number
+    content: string
+    answer?: string | null
+    word_count: number
+    tokens: number
+    child_chunks: Array<{ position: number; content: string }>
+  }>
+  admission: {
+    filename: string
+    extension: string
+    byte_size: number
+    sha256: string
+    scan_status: string
+  }
+}
+
+export interface KBQueryLog {
+  id: string
+  kb_id: string
+  task_id?: string | null
+  user_id: string
+  query_text: string
+  retrieval_method: string
+  result_count: number
+  filtered_out_security_count: number
+  latency_ms: number
+  created_at: string
 }

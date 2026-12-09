@@ -9,6 +9,8 @@ import { ConnectorsPage } from '@/features/connectors/ConnectorsPage'
 import { AccessPage } from '@/features/access/AccessPage'
 import { AutomationsPage } from '@/features/automations/AutomationsPage'
 import { TaskDetailPage } from '@/features/tasks/TaskDetailPage'
+import { KnowledgeBasesPage } from '@/features/knowledge/KnowledgeBasesPage'
+import { KnowledgeBaseDetailPage } from '@/features/knowledge/KnowledgeBaseDetailPage'
 import { SecurityCenterPage } from '@/features/security/SecurityCenterPage'
 import { PoliciesPage } from '@/features/security/PoliciesPage'
 import { AuditLogsPage } from '@/features/security/AuditLogsPage'
@@ -68,6 +70,8 @@ export function AppRoutes() {
       >
         <Route index element={<ChatWorkspacePage />} />
         <Route path="c/:conversationId" element={<ChatWorkspacePage />} />
+        <Route path="knowledge" element={<KnowledgeBasesPage />} />
+        <Route path="knowledge/:kbId" element={<KnowledgeBaseDetailPage />} />
         <Route path="connectors" element={<ConnectorsPage />} />
         <Route path="access" element={<AccessPage />} />
         <Route path="automations" element={<AutomationsPage />} />

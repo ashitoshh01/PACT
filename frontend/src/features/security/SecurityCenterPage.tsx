@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, CheckCircle2, Lock, Unlock, XCircle } from 'lucide-react'
+import { AlertTriangle, BookOpen, CheckCircle2, Lock, ShieldAlert, Unlock, XCircle } from 'lucide-react'
 import { api } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import type { DashboardSummary, SecurityDecision, WorkspaceData } from '@/types'
@@ -93,6 +93,77 @@ export function SecurityCenterPage() {
           <div className="mt-2 text-2xl font-bold text-slate-900">{containedTasks.length}</div>
         </Card>
       </div>
+
+      {workspaceData?.rag_security_telemetry && (
+        <Card>
+          <CardHeader
+            title="V3 RAG Knowledge Security Telemetry"
+            subtitle="DataInspector ingestion escalations, prompt-injection quarantines, and pre-retrieval RBAC/ReBAC blocks"
+          />
+          <div className="p-5 space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="flex items-center justify-between text-slate-500">
+                  <span>Indexed KB Docs</span>
+                  <BookOpen className="h-3.5 w-3.5 text-[#2563EB]" />
+                </div>
+                <div className="mt-1 text-lg font-bold text-slate-900">
+                  {workspaceData.rag_security_telemetry.total_kb_documents}
+                </div>
+              </div>
+              <div className="rounded-lg border border-red-200 bg-red-50/50 p-3">
+                <div className="flex items-center justify-between text-red-700">
+                  <span>Injection Tainted</span>
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                </div>
+                <div className="mt-1 text-lg font-bold text-red-800">
+                  {workspaceData.rag_security_telemetry.injection_flagged_docs}
+                </div>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3">
+                <div className="flex items-center justify-between text-amber-800">
+                  <span>Retrieval Docs Blocked</span>
+                  <Lock className="h-3.5 w-3.5" />
+                </div>
+                <div className="mt-1 text-lg font-bold text-amber-900">
+                  {workspaceData.rag_security_telemetry.blocked_retrieval_count}
+                </div>
+              </div>
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3">
+                <div className="flex items-center justify-between text-indigo-700">
+                  <span>DataInspector Escalations</span>
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                </div>
+                <div className="mt-1 text-lg font-bold text-indigo-900">
+                  {workspaceData.rag_security_telemetry.escalations_count}
+                </div>
+              </div>
+            </div>
+
+            {workspaceData.rag_security_telemetry.recent_escalations.length > 0 && (
+              <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
+                {workspaceData.rag_security_telemetry.recent_escalations.slice(0, 5).map((esc) => (
+                  <div key={esc.id} className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div>
+                      <p className="font-medium text-slate-800">{esc.summary}</p>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {esc.reason_codes.map((code) => (
+                          <span key={code} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                            {code}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <span className="shrink-0 rounded bg-red-50 px-2 py-0.5 text-[11px] font-bold text-red-700">
+                      Risk {esc.risk_score}/100
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
 
       {containedTasks.length > 0 && (
         <Card className="border-red-200">

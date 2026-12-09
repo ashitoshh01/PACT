@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   AlertTriangle,
+  BookOpen,
   Bot,
   CheckCircle2,
   ChevronUp,
@@ -25,9 +26,9 @@ import {
 import { useAuth } from '@/contexts/AuthContext'
 import { api, subscribeSSE } from '@/lib/api'
 import { AttackChainGraph } from '@/components/AttackChainGraph'
-import { Button, StatusPill } from '@/components/ui/primitives'
+import { Button, SensitivityBadge, StatusPill } from '@/components/ui/primitives'
 import { formatDateTime } from '@/lib/utils'
-import type { ChatMessage, ConversationDetail, TaskDetail } from '@/types'
+import type { ChatMessage, CitationItem, ConversationDetail, KnowledgeBase, TaskDetail } from '@/types'
 
 function getTimeGreeting(date = new Date()): string {
   const hour = date.getHours()
@@ -49,8 +50,19 @@ export function ChatWorkspacePage() {
   const [error, setError] = useState<string | null>(null)
   const [inspectTask, setInspectTask] = useState<TaskDetail | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
+  const [availableKBs, setAvailableKBs] = useState<KnowledgeBase[]>([])
+  const [selectedKbIds, setSelectedKbIds] = useState<string[]>([])
 
   const bottomRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (typeof api.listKnowledgeBases === 'function') {
+      void api
+        .listKnowledgeBases()
+        .then(setAvailableKBs)
+        .catch(() => {})
+    }
+  }, [])
 
   const loadConversation = useCallback(async (id: string) => {
     setLoadingConv(true)
@@ -130,7 +142,9 @@ export function ChatWorkspacePage() {
         navigate(`/c/${targetConvId}`)
       }
       setPrompt('')
-      await api.sendChatMessage(targetConvId, text, priority)
+      await (selectedKbIds.length > 0
+        ? api.sendChatMessage(targetConvId, text, priority, selectedKbIds)
+        : api.sendChatMessage(targetConvId, text, priority))
       const detail = await api.getConversation(targetConvId)
       setConversation(detail)
       await refreshConversations()
@@ -243,6 +257,47 @@ export function ChatWorkspacePage() {
               className="w-full resize-none border-0 bg-transparent px-2 py-1 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
             />
             <div className="mt-1.5 flex items-center justify-between px-1">
+              {availableKBs.length > 0 && (
+                <div className="mb-2 flex flex-wrap items-center gap-1.5 border-b border-slate-100 pb-2">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 mr-1">
+                    <BookOpen className="h-3 w-3 text-[#2563EB]" />
+                    KB Scope:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedKbIds([])}
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      selectedKbIds.length === 0
+                        ? 'bg-[#2563EB] text-white'
+                        : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    All Accessible ({availableKBs.length})
+                  </button>
+                  {availableKBs.map((kb) => {
+                    const active = selectedKbIds.includes(kb.id)
+                    return (
+                      <button
+                        key={kb.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedKbIds((prev) =>
+                            prev.includes(kb.id) ? prev.filter((id) => id !== kb.id) : [...prev, kb.id]
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'bg-indigo-600 text-white'
+                            : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {kb.name}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
               <div className="flex items-center gap-2">
                 <select
                   value={priority}
@@ -399,8 +454,11 @@ export function ChatWorkspacePage() {
   )
 }
 
-function renderInlineFormatting(text: string): React.ReactNode[] {
-  const tokenRe = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|https?:\/\/[^\s)]+)/g
+function renderInlineFormatting(
+  text: string,
+  onSelectCitation?: (pos: number) => void,
+): React.ReactNode[] {
+  const tokenRe = /(\[\d+\]|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|https?:\/\/[^\s)]+)/g
   const nodes: React.ReactNode[] = []
   let lastIndex = 0
   let match: RegExpExecArray | null
@@ -411,7 +469,21 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
       nodes.push(text.slice(lastIndex, match.index))
     }
     const tok = match[0]
-    if (tok.startsWith('**') && tok.endsWith('**')) {
+    const citMatch = tok.match(/^\[(\d+)\]$/)
+    if (citMatch) {
+      const posNum = Number(citMatch[1])
+      nodes.push(
+        <button
+          key={keyIdx++}
+          type="button"
+          onClick={() => onSelectCitation?.(posNum)}
+          title={`Inspect Grounded Source [${posNum}]`}
+          className="mx-0.5 inline-flex items-center rounded bg-blue-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-blue-700 hover:bg-blue-200 transition-colors"
+        >
+          [{posNum}]
+        </button>,
+      )
+    } else if (tok.startsWith('**') && tok.endsWith('**')) {
       nodes.push(
         <strong key={keyIdx++} className="font-semibold text-slate-900">
           {tok.slice(2, -2)}
@@ -450,7 +522,15 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
   return nodes
 }
 
-function FormattedText({ text, compact = false }: { text: string; compact?: boolean }) {
+function FormattedText({
+  text,
+  compact = false,
+  onSelectCitation,
+}: {
+  text: string
+  compact?: boolean
+  onSelectCitation?: (pos: number) => void
+}) {
   const lines = (text || '').replace(/\r\n/g, '\n').split('\n')
   const blocks: React.ReactNode[] = []
   let listBuffer: { ordered: boolean; items: string[] } | null = null
@@ -464,7 +544,7 @@ function FormattedText({ text, compact = false }: { text: string; compact?: bool
         <ol key={keyIdx++} className="list-decimal pl-5 space-y-1.5">
           {items.map((it, i) => (
             <li key={i} className="leading-relaxed">
-              {renderInlineFormatting(it)}
+              {renderInlineFormatting(it, onSelectCitation)}
             </li>
           ))}
         </ol>,
@@ -474,7 +554,7 @@ function FormattedText({ text, compact = false }: { text: string; compact?: bool
         <ul key={keyIdx++} className="list-disc pl-5 space-y-1">
           {items.map((it, i) => (
             <li key={i} className="leading-relaxed">
-              {renderInlineFormatting(it)}
+              {renderInlineFormatting(it, onSelectCitation)}
             </li>
           ))}
         </ul>,
@@ -497,7 +577,7 @@ function FormattedText({ text, compact = false }: { text: string; compact?: bool
           key={keyIdx++}
           className={compact ? 'font-semibold text-slate-900 pt-1' : 'text-sm font-bold text-slate-900 pt-1'}
         >
-          {renderInlineFormatting(headingMatch[1])}
+          {renderInlineFormatting(headingMatch[1], onSelectCitation)}
         </div>,
       )
       continue
@@ -519,7 +599,7 @@ function FormattedText({ text, compact = false }: { text: string; compact?: bool
     flushList()
     blocks.push(
       <p key={keyIdx++} className="leading-relaxed">
-        {renderInlineFormatting(line)}
+        {renderInlineFormatting(line, onSelectCitation)}
       </p>,
     )
   }
@@ -570,6 +650,10 @@ function MessageTurn({
   const artifacts = msg.artifacts_json?.items || []
   const fetchSummary = msg.artifacts_json?.fetch_summary || null
   const suggestedActions = msg.artifacts_json?.suggested_actions || []
+  const citations: CitationItem[] = msg.artifacts_json?.citations || []
+  const knowledgeMeta = msg.artifacts_json?.knowledge_meta || null
+  const [showSources, setShowSources] = useState(false)
+  const [activeCitationPos, setActiveCitationPos] = useState<number | null>(null)
   const provByStepId = Object.fromEntries((task?.provenance || []).map((p) => [p.step_id, p]))
   const hasOauthScopeBlock = Boolean(
     task?.steps.some(
@@ -820,7 +904,110 @@ function MessageTurn({
         ) : (
           /* Standard Assistant Output */
           <div className="rounded-xl border border-slate-100 bg-slate-50/50 px-4 py-3">
-            <FormattedText text={msg.content} />
+            <FormattedText
+              text={msg.content}
+              onSelectCitation={(pos) => {
+                setShowSources(true)
+                setActiveCitationPos(pos)
+              }}
+            />
+          </div>
+        )}
+
+        {/* Grounded Sources & Provenance (V3 RAG Citations) */}
+        {(citations.length > 0 || (knowledgeMeta && knowledgeMeta.filtered_out_security_count > 0)) && (
+          <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowSources((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 font-semibold text-slate-800 hover:text-[#2563EB]"
+                >
+                  <BookOpen className="h-3.5 w-3.5 text-[#2563EB]" />
+                  <span>Grounded Sources ({citations.length})</span>
+                  <span className="text-[11px] text-slate-400">
+                    {showSources ? '▲ Hide' : '▼ Inspect'}
+                  </span>
+                </button>
+                {knowledgeMeta?.max_sensitivity && (
+                  <SensitivityBadge sensitivity={knowledgeMeta.max_sensitivity} />
+                )}
+                {knowledgeMeta && knowledgeMeta.filtered_out_security_count > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                    <Lock className="h-3 w-3" />
+                    {knowledgeMeta.filtered_out_security_count} restricted/unshared doc(s) excluded
+                  </span>
+                )}
+                {knowledgeMeta?.any_tainted && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+                    <ShieldAlert className="h-3 w-3" />
+                    Untrusted / Tainted Evidence
+                  </span>
+                )}
+              </div>
+              {knowledgeMeta?.latency_ms !== undefined && (
+                <span className="text-[10px] font-mono text-slate-400">
+                  {knowledgeMeta.latency_ms}ms
+                </span>
+              )}
+            </div>
+
+            {showSources && citations.length > 0 && (
+              <div className="space-y-2 pt-1 border-t border-slate-100">
+                {citations.map((c) => {
+                  const isActive = activeCitationPos === c.position
+                  return (
+                    <div
+                      key={`${c.segment_id}-${c.position}`}
+                      className={`rounded-lg border p-3 text-xs space-y-1.5 transition-all ${
+                        isActive
+                          ? 'border-[#2563EB] bg-blue-50/40 ring-1 ring-[#2563EB]'
+                          : 'border-slate-200 bg-slate-50/50'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-[#2563EB] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                            [{c.position}]
+                          </span>
+                          <Link
+                            to={`/knowledge/${c.kb_id}`}
+                            className="font-semibold text-slate-900 hover:text-[#2563EB] hover:underline"
+                          >
+                            {c.document_name}
+                          </Link>
+                          <span className="text-[11px] text-slate-400">· {c.kb_name}</span>
+                          <SensitivityBadge sensitivity={c.sensitivity} />
+                          {c.tainted && (
+                            <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-700">
+                              TAINTED
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 text-[10px] font-mono text-slate-500">
+                          <span className="font-semibold text-slate-700">
+                            score={Number(c.score).toFixed(3)}
+                          </span>
+                          {c.provenance_id && <span>prov={c.provenance_id}</span>}
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-700 whitespace-pre-wrap">{c.excerpt}</p>
+                      {c.summary && (
+                        <div className="text-[11px] text-amber-800 bg-amber-50/60 rounded px-2 py-1">
+                          Summary: {c.summary}
+                        </div>
+                      )}
+                      {c.child_chunks && c.child_chunks.length > 0 && (
+                        <div className="text-[11px] text-indigo-700">
+                          Matched span: {c.child_chunks.map((ch) => ch.content).join(' | ')}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
           </div>
         )}
 

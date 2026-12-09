@@ -45,6 +45,9 @@ ALL_WORKSPACE_TOOLS: tuple[str, ...] = (
     "transform.summarize_records",
     "transform.format_table_report",
     "transform.filter_records",
+    "knowledge.list_bases",
+    "knowledge.retrieve_context",
+    "knowledge.search_documents",
 )
 
 ROLE_PROFILES: dict[str, RoleProfile] = {
@@ -81,6 +84,9 @@ ROLE_PROFILES: dict[str, RoleProfile] = {
             "transform.summarize_records",
             "transform.format_table_report",
             "transform.filter_records",
+            "knowledge.list_bases",
+            "knowledge.retrieve_context",
+            "knowledge.search_documents",
         ),
         allow_external_email=False,
         can_manage_rebac=False,
@@ -107,6 +113,9 @@ ROLE_PROFILES: dict[str, RoleProfile] = {
             "transform.summarize_records",
             "transform.format_table_report",
             "transform.filter_records",
+            "knowledge.list_bases",
+            "knowledge.retrieve_context",
+            "knowledge.search_documents",
         ),
         allow_external_email=False,
         can_manage_rebac=False,

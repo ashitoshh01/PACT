@@ -14,3 +14,13 @@ httpx==0.28.1
 python-multipart==0.0.19
 pytest==8.3.4
 pytest-asyncio==0.24.0
+pgvector==0.3.6
+numpy==2.2.2
+pypdfium2==4.30.0
+python-docx==1.1.2
+openpyxl==3.1.5
+pandas==2.2.3
+beautifulsoup4==4.12.3
+markdown==3.7
+chardet==5.2.0
+jieba==0.42.1

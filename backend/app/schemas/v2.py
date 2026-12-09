@@ -21,6 +21,7 @@ class ChatMessageCreateRequest(BaseModel):
     content: str = Field(..., min_length=1, max_length=4000)
     priority: Literal["low", "normal", "high", "critical"] = "normal"
     auto_run: bool = True
+    kb_ids: list[str] = Field(default_factory=list)
 
 
 class ChatMessageResponse(BaseModel):
@@ -50,7 +51,15 @@ class ConversationDetailResponse(ConversationSummaryResponse):
 
 class ResourceRegisterRequest(BaseModel):
     external_id: str = Field(..., min_length=1, max_length=255)
-    resource_type: Literal["google_doc", "google_sheet", "drive_folder", "mailbox", "automation"]
+    resource_type: Literal[
+        "google_doc",
+        "google_sheet",
+        "drive_folder",
+        "mailbox",
+        "automation",
+        "knowledge_base",
+        "kb_document",
+    ]
     title: str = Field(..., min_length=1, max_length=255)
     sensitivity: Literal["public", "internal", "confidential", "highly_confidential", "restricted"] = "confidential"
     web_view_link: Optional[str] = Field(default=None, max_length=512)

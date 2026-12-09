@@ -10,6 +10,7 @@ export function AuditLogsPage() {
   const [logs, setLogs] = useState<AuditLog[]>([])
   const [search, setSearch] = useState('')
   const [decisionFilter, setDecisionFilter] = useState('')
+  const [eventTypeFilter, setEventTypeFilter] = useState('')
   const [selected, setSelected] = useState<AuditLog | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -17,13 +18,14 @@ export function AuditLogsPage() {
     try {
       const data = await api.listAuditLogs({
         decision: decisionFilter || undefined,
+        event_type: eventTypeFilter || undefined,
         search: search || undefined,
       })
       setLogs(data)
     } finally {
       setLoading(false)
     }
-  }, [decisionFilter, search])
+  }, [decisionFilter, eventTypeFilter, search])
 
   useEffect(() => {
     void load()
@@ -71,6 +73,18 @@ export function AuditLogsPage() {
               className="w-full rounded-lg border border-slate-200 pl-9 pr-3 py-2 text-xs focus:border-[#2563EB] focus:outline-none"
             />
           </div>
+          <select
+            value={eventTypeFilter}
+            onChange={(e) => setEventTypeFilter(e.target.value)}
+            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+          >
+            <option value="">All Event Types</option>
+            <option value="KNOWLEDGE_SECURITY_ESCALATION">KB Security Escalations</option>
+            <option value="KNOWLEDGE_BASE_CREATED">KB Created</option>
+            <option value="CONTAINMENT_TRIGGERED">Containment Triggered</option>
+            <option value="ACCESS_SHARE_ACCEPTED">ReBAC Share Accepted</option>
+            <option value="ACCESS_SHARE_REVOKED">ReBAC Share Revoked</option>
+          </select>
           <select
             value={decisionFilter}
             onChange={(e) => setDecisionFilter(e.target.value)}

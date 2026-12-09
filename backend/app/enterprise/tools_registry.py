@@ -123,6 +123,26 @@ class TransformFilterRecordsArgs(BaseModel):
     contains: str = Field(..., min_length=1, max_length=200)
 
 
+class KnowledgeListBasesArgs(BaseModel):
+    include_inactive: bool = False
+
+
+class KnowledgeRetrieveContextArgs(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    kb_ids: list[str] = Field(default_factory=list)
+    kb_id: Optional[str] = Field(default=None, max_length=64)
+    top_k: int = Field(default=6, ge=1, le=25)
+    retrieval_method: Optional[str] = Field(default=None, max_length=32)
+    metadata_filtering_mode: str = Field(default="automatic", max_length=32)
+
+
+class KnowledgeSearchDocumentsArgs(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    kb_id: Optional[str] = Field(default=None, max_length=64)
+    document_id: Optional[str] = Field(default=None, max_length=64)
+    top_k: int = Field(default=6, ge=1, le=25)
+
+
 @dataclass(frozen=True)
 class ToolDefinition:
     name: str
@@ -447,6 +467,45 @@ TOOL_CATALOG: dict[str, ToolDefinition] = {
             records=a.records, field=a.field, contains=a.contains
         ),
     ),
+    "knowledge.list_bases": ToolDefinition(
+        name="knowledge.list_bases",
+        connector_name="pact_knowledge",
+        description="List Knowledge Bases accessible to the current user under RBAC and ReBAC.",
+        args_schema=KnowledgeListBasesArgs,
+        operation="read",
+        resource_type="knowledge_base",
+        base_sensitivity="internal",
+        is_write=False,
+        is_sensitive_capability=False,
+        requires_approval_by_default=False,
+        required_scopes=(),
+    ),
+    "knowledge.retrieve_context": ToolDefinition(
+        name="knowledge.retrieve_context",
+        connector_name="pact_knowledge",
+        description="Retrieve 4D-authorized hybrid RAG context chunks and citations from Knowledge Bases.",
+        args_schema=KnowledgeRetrieveContextArgs,
+        operation="read",
+        resource_type="knowledge_base",
+        base_sensitivity="internal",
+        is_write=False,
+        is_sensitive_capability=True,
+        requires_approval_by_default=False,
+        required_scopes=(),
+    ),
+    "knowledge.search_documents": ToolDefinition(
+        name="knowledge.search_documents",
+        connector_name="pact_knowledge",
+        description="Search specific Knowledge Base documents with 4D authorization and metadata filtering.",
+        args_schema=KnowledgeSearchDocumentsArgs,
+        operation="read",
+        resource_type="kb_document",
+        base_sensitivity="internal",
+        is_write=False,
+        is_sensitive_capability=True,
+        requires_approval_by_default=False,
+        required_scopes=(),
+    ),
 }
 
 
@@ -533,11 +592,13 @@ class ProtectedToolExecutor:
                 raise SecurityBypassError("Principal user no longer exists.")
 
             token_owner_id: Optional[str] = user_id
-            if spec.resource_type in ("google_doc", "google_sheet", "drive_folder") and resource_id not in (
+            if spec.resource_type in ("google_doc", "google_sheet", "drive_folder", "knowledge_base", "kb_document") and resource_id not in (
                 "NEW_SHEET",
                 "NEW_DOC",
                 "DRIVE_ROOT",
                 "DRIVE_SEARCH",
+                "KB_ALL",
+                "KB_LIST",
             ):
                 req_rel = "editor" if spec.is_write else "viewer"
                 rebac = resolve_access(
@@ -621,6 +682,126 @@ class ProtectedToolExecutor:
                         metadata_json={"mime_type": f.get("mime_type")},
                     )
 
+    @staticmethod
+    async def _execute_knowledge_tool_async(
+        db: Session,
+        *,
+        user_id: str,
+        tool_name: str,
+        validated: BaseModel,
+        task_id: Optional[str],
+        step_id: Optional[str],
+        intent_contract: Optional[dict[str, Any]],
+        contract_amendments: Optional[list[dict[str, Any]]],
+    ) -> dict[str, Any]:
+        from app.models.knowledge import KBDocument, KnowledgeBase
+        from app.rag.retrieval import KnowledgeRetrievalFinalizer
+        from app.security.rbac import SENSITIVITY_RANK, get_role_profile
+
+        user = db.get(User, user_id)
+        if user is None:
+            raise SecurityBypassError("Principal user no longer exists.")
+
+        if tool_name == "knowledge.list_bases":
+            profile = get_role_profile(db, user.role)
+            max_rank = SENSITIVITY_RANK.get(profile.max_sensitivity, 1)
+            q = db.query(KnowledgeBase)
+            if not getattr(validated, "include_inactive", False):
+                q = q.filter(KnowledgeBase.is_active.is_(True))
+            bases = []
+            for kb in q.order_by(KnowledgeBase.updated_at.desc()).all():
+                rebac = resolve_access(
+                    db, user=user, required_relation="viewer", object_type="knowledge_base", object_id=kb.id
+                )
+                if not rebac.allowed:
+                    continue
+                if SENSITIVITY_RANK.get(kb.default_sensitivity, 1) > max_rank:
+                    continue
+                doc_count = (
+                    db.query(KBDocument)
+                    .filter(KBDocument.kb_id == kb.id, KBDocument.archived.is_(False))
+                    .count()
+                )
+                bases.append(
+                    {
+                        "id": kb.id,
+                        "name": kb.name,
+                        "description": kb.description,
+                        "chunk_structure": kb.chunk_structure,
+                        "indexing_technique": kb.indexing_technique,
+                        "default_sensitivity": kb.default_sensitivity,
+                        "document_count": doc_count,
+                    }
+                )
+            return {"count": len(bases), "bases": bases}
+
+        kb_ids: list[str] = []
+        if getattr(validated, "kb_ids", None):
+            kb_ids.extend(str(x) for x in validated.kb_ids if x)
+        if getattr(validated, "kb_id", None):
+            kb_ids.append(str(validated.kb_id))
+        doc_id = getattr(validated, "document_id", None)
+        if doc_id and not kb_ids:
+            doc_row = db.get(KBDocument, str(doc_id))
+            if doc_row is not None:
+                kb_ids.append(doc_row.kb_id)
+
+        bundle = await KnowledgeRetrievalFinalizer.retrieve_and_finalize(
+            db,
+            user=user,
+            query=str(getattr(validated, "query", "")),
+            kb_ids=list(dict.fromkeys(kb_ids)) if kb_ids else None,
+            task_id=task_id,
+            step_id=step_id,
+            retrieval_method=getattr(validated, "retrieval_method", None),
+            top_k=int(getattr(validated, "top_k", 6)),
+            metadata_filtering_mode=str(getattr(validated, "metadata_filtering_mode", "disabled")),
+            intent_contract=intent_contract,
+            contract_amendments=contract_amendments,
+            record_provenance=bool(task_id),
+        )
+        hits = bundle.hits
+        if doc_id:
+            hits = [h for h in hits if h.document_id == str(doc_id)]
+
+        citations = [
+            {
+                "position": h.position,
+                "kb_id": h.kb_id,
+                "kb_name": h.kb_name,
+                "document_id": h.document_id,
+                "document_name": h.document_name,
+                "segment_id": h.segment_id,
+                "score": h.score,
+                "vector_score": h.vector_score,
+                "keyword_score": h.keyword_score,
+                "fts_score": h.fts_score,
+                "sensitivity": h.sensitivity,
+                "tainted": h.tainted,
+                "taint_tags": h.taint_tags,
+                "content": h.content,
+                "answer": h.answer,
+                "summary": h.summary,
+                "child_chunks": h.child_chunks,
+                "provenance_id": h.provenance_id,
+                "web_view_link": h.web_view_link,
+            }
+            for h in hits
+        ]
+        return {
+            "query": str(getattr(validated, "query", "")),
+            "count": len(citations),
+            "context": bundle.context_xml,
+            "citations": citations,
+            "filtered_out_security_count": bundle.filtered_out_security_count,
+            "any_tainted": bundle.any_tainted,
+            "max_sensitivity": bundle.max_sensitivity,
+            "provenance_ids": bundle.provenance_ids,
+            "metadata_filter_applied": bundle.metadata_filter_applied,
+            "metadata_conditions": bundle.metadata_conditions,
+            "latency_ms": bundle.latency_ms,
+        }
+
     @classmethod
     def execute(
         cls,
@@ -634,6 +815,9 @@ class ProtectedToolExecutor:
         user_id: str,
         environment: str = "protected",
         task_id: Optional[str] = None,
+        step_id: Optional[str] = None,
+        intent_contract: Optional[dict[str, Any]] = None,
+        contract_amendments: Optional[list[dict[str, Any]]] = None,
     ) -> dict[str, Any]:
         spec, validated, token_owner_id = cls._verify_and_consume_token(
             db,
@@ -646,6 +830,22 @@ class ProtectedToolExecutor:
             environment=environment,
             task_id=task_id,
         )
+        if spec.connector_name == "pact_knowledge":
+            import asyncio
+
+            with gateway_execution_context():
+                return asyncio.run(
+                    cls._execute_knowledge_tool_async(
+                        db,
+                        user_id=user_id,
+                        tool_name=tool_name,
+                        validated=validated,
+                        task_id=task_id,
+                        step_id=step_id,
+                        intent_contract=intent_contract,
+                        contract_amendments=contract_amendments,
+                    )
+                )
         access_token = ""
         if spec.required_scopes:
             access_token, _ = get_valid_google_access_token_sync(
@@ -673,6 +873,9 @@ class ProtectedToolExecutor:
         user_id: str,
         environment: str = "protected",
         task_id: Optional[str] = None,
+        step_id: Optional[str] = None,
+        intent_contract: Optional[dict[str, Any]] = None,
+        contract_amendments: Optional[list[dict[str, Any]]] = None,
     ) -> dict[str, Any]:
         spec, validated, token_owner_id = cls._verify_and_consume_token(
             db,
@@ -685,6 +888,18 @@ class ProtectedToolExecutor:
             environment=environment,
             task_id=task_id,
         )
+        if spec.connector_name == "pact_knowledge":
+            with gateway_execution_context():
+                return await cls._execute_knowledge_tool_async(
+                    db,
+                    user_id=user_id,
+                    tool_name=tool_name,
+                    validated=validated,
+                    task_id=task_id,
+                    step_id=step_id,
+                    intent_contract=intent_contract,
+                    contract_amendments=contract_amendments,
+                )
         access_token = ""
         if spec.required_scopes:
             access_token, _ = await get_valid_google_access_token_async(
