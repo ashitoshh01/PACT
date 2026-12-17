@@ -24,7 +24,7 @@ class ContainmentActiveError(PermissionError):
     """Raised when a sensitive action is attempted on a contained task/session."""
 
 
-_GATEWAY_EXECUTION_ACTIVE: ContextVar[bool] = ContextVar("pact_gateway_execution_active", default=False)
+_GATEWAY_EXECUTION_TOKEN_ID: ContextVar[Optional[str]] = ContextVar("pact_gateway_execution_token_id", default=None)
 
 
 def _get_gateway_mint_key() -> bytes:
@@ -34,7 +34,11 @@ def _get_gateway_mint_key() -> bytes:
 
 
 def is_gateway_execution_active() -> bool:
-    return bool(_GATEWAY_EXECUTION_ACTIVE.get())
+    return bool(_GATEWAY_EXECUTION_TOKEN_ID.get())
+
+
+def active_gateway_token_id() -> Optional[str]:
+    return _GATEWAY_EXECUTION_TOKEN_ID.get()
 
 
 def require_gateway_execution(operation: str = "external_connector") -> None:
@@ -45,12 +49,44 @@ def require_gateway_execution(operation: str = "external_connector") -> None:
 
 
 @contextmanager
-def gateway_execution_context() -> Iterator[None]:
-    tok = _GATEWAY_EXECUTION_ACTIVE.set(True)
+def gateway_execution_context(
+    token: Optional["AuthorizedExecutionToken"] = None,
+    *,
+    action_id: Optional[str] = None,
+    tool_name: Optional[str] = None,
+    resource_id: Optional[str] = None,
+    arguments_hash: Optional[str] = None,
+    principal_id: Optional[str] = None,
+    task_id: Optional[str] = None,
+    environment: str = "protected",
+) -> Iterator[None]:
+    """Activate adapter execution proof ONLY for a verified, unexpired AuthorizedExecutionToken."""
+    if (
+        token is None
+        or not isinstance(token, AuthorizedExecutionToken)
+        or not token.token_id
+        or action_id is None
+        or tool_name is None
+        or resource_id is None
+        or arguments_hash is None
+        or not token.verify(
+            action_id=action_id,
+            tool_name=tool_name,
+            resource_id=resource_id,
+            arguments_hash=arguments_hash,
+            principal_id=principal_id,
+            task_id=task_id,
+            environment=environment,
+        )
+    ):
+        raise SecurityBypassError(
+            "gateway_execution_context requires a verified AuthorizedExecutionToken minted by PactGateway."
+        )
+    tok = _GATEWAY_EXECUTION_TOKEN_ID.set(token.token_id)
     try:
         yield
     finally:
-        _GATEWAY_EXECUTION_ACTIVE.reset(tok)
+        _GATEWAY_EXECUTION_TOKEN_ID.reset(tok)
 
 
 def canonical_arguments_hash(arguments: dict[str, Any]) -> str:

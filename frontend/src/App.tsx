@@ -6,6 +6,7 @@ import { LoginPage } from '@/features/auth/LoginPage'
 import { OnboardingPage } from '@/features/auth/OnboardingPage'
 import { ChatWorkspacePage } from '@/features/chat/ChatWorkspacePage'
 import { ConnectorsPage } from '@/features/connectors/ConnectorsPage'
+import { McpGatewayPage } from '@/features/mcp/McpGatewayPage'
 import { AccessPage } from '@/features/access/AccessPage'
 import { AutomationsPage } from '@/features/automations/AutomationsPage'
 import { TaskDetailPage } from '@/features/tasks/TaskDetailPage'
@@ -73,6 +74,7 @@ export function AppRoutes() {
         <Route path="knowledge" element={<KnowledgeBasesPage />} />
         <Route path="knowledge/:kbId" element={<KnowledgeBaseDetailPage />} />
         <Route path="connectors" element={<ConnectorsPage />} />
+        <Route path="mcp-gateway" element={<McpGatewayPage />} />
         <Route path="access" element={<AccessPage />} />
         <Route path="automations" element={<AutomationsPage />} />
         <Route path="tasks/:taskId" element={<TaskDetailPage />} />

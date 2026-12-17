@@ -493,6 +493,108 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // V4 Universal Connectors & MCP Gateway
+  getConnectorCatalog: () =>
+    request<{
+      connectors: Array<{
+        manifest: {
+          provider_id: string
+          display_name: string
+          description: string
+          auth_type: string
+          required_scopes: string[]
+          capabilities: string[]
+        }
+        connection: {
+          connected: boolean
+          status: string
+          provider_email: string | null
+          granted_scopes: string[]
+        }
+        tools: Array<{ name: string; description: string; operation: string; resource_type: string; is_write: boolean }>
+      }>
+    }>('/connectors/catalog'),
+
+  configureConnector: (provider: string, accessToken: string, accountLabel?: string) =>
+    request<{ status: string }>(`/connectors/${provider}/configure`, {
+      method: 'POST',
+      body: JSON.stringify({ access_token: accessToken, account_label: accountLabel }),
+    }),
+
+  syncProvider: (provider: string) =>
+    request<{ synced_count: number; resources: Array<{ id: string; external_id: string; title: string; resource_type: string }> }>(
+      `/connectors/${provider}/sync`,
+      { method: 'POST' },
+    ),
+
+  disconnectProvider: (provider: string) =>
+    request<{ status: string }>(`/connectors/${provider}/disconnect`, { method: 'POST' }),
+
+  listAgentClients: () =>
+    request<{
+      agents: Array<{
+        id: string
+        name: string
+        client_type: string
+        key_prefix: string
+        role_ceiling: string
+        allowed_providers: string[]
+        allowed_tools: string[]
+        default_max_sensitivity: string
+        is_active: boolean
+        last_seen_at: string | null
+        created_at: string | null
+      }>
+    }>('/agents'),
+
+  createAgentClient: (payload: {
+    name: string
+    client_type: string
+    role_ceiling: string
+    allowed_providers: string[]
+    allowed_tools?: string[]
+    default_max_sensitivity?: string
+  }) =>
+    request<{ agent: Record<string, unknown>; api_key: string }>('/agents', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  revokeAgentClient: (agentId: string) =>
+    request<{ agent: Record<string, unknown> }>(`/agents/${agentId}/revoke`, { method: 'POST' }),
+
+  listUpstreamServers: () =>
+    request<{
+      servers: Array<{
+        id: string
+        slug: string
+        display_name: string
+        endpoint_url: string
+        transport: string
+        has_credential: boolean
+        default_confidentiality: string
+        default_integrity: string
+        allowed_tools: string[]
+        is_active: boolean
+      }>
+    }>('/agents/upstream-servers'),
+
+  createUpstreamServer: (payload: {
+    slug: string
+    display_name: string
+    endpoint_url: string
+    service_credential?: string
+    allowed_tools?: string[]
+    default_confidentiality?: string
+  }) =>
+    request<{ server: Record<string, unknown> }>('/agents/upstream-servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  revokeUpstreamServer: (serverId: string) =>
+    request<{ server: Record<string, unknown> }>(`/agents/upstream-servers/${serverId}/revoke`, { method: 'POST' }),
 }
 
 export function subscribeSSE(

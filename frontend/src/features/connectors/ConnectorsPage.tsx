@@ -11,6 +11,10 @@ export function ConnectorsPage() {
   const { refreshWorkspace } = useAuth()
   const [searchParams] = useSearchParams()
   const [statusData, setStatusData] = useState<ConnectorStatus | null>(null)
+  const [catalog, setCatalog] = useState<
+    Awaited<ReturnType<typeof api.getConnectorCatalog>>['connectors']
+  >([])
+  const [tokenInputs, setTokenInputs] = useState<Record<string, string>>({})
   const [syncedList, setSyncedList] = useState<
     Array<{ id: string; external_id: string; title: string; resource_type: string }>
   >([])
@@ -23,8 +27,9 @@ export function ConnectorsPage() {
 
   const load = useCallback(async () => {
     try {
-      const data = await api.getConnectorStatus()
+      const [data, cat] = await Promise.all([api.getConnectorStatus(), api.getConnectorCatalog()])
       setStatusData(data)
+      setCatalog(cat.connectors)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to fetch connector status')
     } finally {
@@ -208,6 +213,89 @@ export function ConnectorsPage() {
                 <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
               </div>
             ))}
+          </div>
+        </Card>
+      )}
+
+      {catalog.filter((c) => c.manifest.provider_id !== 'google').length > 0 && (
+        <Card>
+          <CardHeader
+            title="Universal Connector Catalog"
+            subtitle="Slack and GitHub integrations governed by PactGateway & ReBAC"
+          />
+          <div className="divide-y divide-slate-100">
+            {catalog
+              .filter((c) => c.manifest.provider_id !== 'google')
+              .map((item) => {
+                const pid = item.manifest.provider_id
+                return (
+                  <div key={pid} className="p-5 flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-slate-900">
+                            {item.manifest.display_name}
+                          </span>
+                          <StatusPill status={item.connection.connected ? 'ALLOW' : 'PENDING'} />
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">{item.manifest.description}</p>
+                      </div>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {item.tools.length} tools · {item.manifest.auth_type}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="password"
+                        className="flex-1 min-w-[200px] rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                        placeholder={`Enter ${item.manifest.display_name} token`}
+                        value={tokenInputs[pid] || ''}
+                        onChange={(e) => setTokenInputs((prev) => ({ ...prev, [pid]: e.target.value }))}
+                      />
+                      <Button
+                        variant="primary"
+                        disabled={busy || !(tokenInputs[pid] || '').trim()}
+                        onClick={async () => {
+                          setBusy(true)
+                          setError(null)
+                          try {
+                            await api.configureConnector(pid, tokenInputs[pid].trim())
+                            setTokenInputs((prev) => ({ ...prev, [pid]: '' }))
+                            setNotice(`Configured ${item.manifest.display_name}.`)
+                            await load()
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Configuration failed')
+                          } finally {
+                            setBusy(false)
+                          }
+                        }}
+                      >
+                        Save Token
+                      </Button>
+                      {item.connection.connected && (
+                        <Button
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true)
+                            try {
+                              await api.disconnectProvider(pid)
+                              setNotice(`Disconnected ${item.manifest.display_name}.`)
+                              await load()
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Disconnect failed')
+                            } finally {
+                              setBusy(false)
+                            }
+                          }}
+                        >
+                          Disconnect
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
           </div>
         </Card>
       )}

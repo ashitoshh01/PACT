@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.agent.llm_provider import check_llm_status
 from app.api import (
     access,
+    agents,
     auth,
     automations,
     connectors,
@@ -18,6 +19,7 @@ from app.api import (
     events,
     incidents,
     knowledge,
+    mcp,
     policies,
     tasks,
 )
@@ -81,6 +83,7 @@ def create_app() -> FastAPI:
         return await health(db)
 
     app.include_router(auth.router, prefix=settings.API_PREFIX)
+    app.include_router(agents.router, prefix=settings.API_PREFIX)
     app.include_router(conversations.router, prefix=settings.API_PREFIX)
     app.include_router(connectors.router, prefix=settings.API_PREFIX)
     app.include_router(access.router, prefix=settings.API_PREFIX)
@@ -90,6 +93,7 @@ def create_app() -> FastAPI:
     app.include_router(policies.router, prefix=settings.API_PREFIX)
     app.include_router(incidents.router, prefix=settings.API_PREFIX)
     app.include_router(knowledge.router, prefix=settings.API_PREFIX)
+    app.include_router(mcp.router)
 
     static_dir = _resolve_static_dir(settings.STATIC_FRONTEND_DIR)
     if static_dir is not None:

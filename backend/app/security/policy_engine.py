@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.connectors.google.oauth_client import check_user_has_scopes
+from app.connectors.registry import get_connector_registry
 from app.enterprise.tools_registry import TOOL_CATALOG, ToolDefinition
 from app.models.common import utcnow
 from app.models.oauth import OAuthConnection
@@ -22,6 +23,7 @@ from app.security.contracts import (
 )
 from app.security.data_inspector import inspect_outbound_payload
 from app.security.intent_contract import verify_against_contract
+from app.security.provenance import evaluate_information_flow
 from app.security.rbac import SENSITIVITY_RANK, check_rbac_capability, get_role_profile
 from app.security.rebac import resolve_access, resolve_resource_record
 from app.security.risk_engine import compute_risk_score
@@ -36,27 +38,16 @@ def _extract_target_resource(
     oauth_email: Optional[str],
 ) -> tuple[ResourceMetadata, str]:
     """Resolve resource metadata and the ReBAC object_id for the requested tool call."""
+    if spec.resource_extractor is not None:
+        return spec.resource_extractor(
+            db,
+            user=user,
+            spec=spec,
+            arguments=arguments,
+            oauth_email=oauth_email,
+        )
+
     name = spec.name
-    if name == "drive.list_files":
-        return (
-            ResourceMetadata("drive_folder", "DRIVE_ROOT", True, sensitivity="internal", owner_user_id=user.id),
-            "DRIVE_ROOT",
-        )
-    if name == "drive.search_files":
-        return (
-            ResourceMetadata("drive_folder", "DRIVE_SEARCH", True, sensitivity="internal", owner_user_id=user.id),
-            "DRIVE_SEARCH",
-        )
-    if name in ("docs.create_doc",):
-        return (
-            ResourceMetadata("google_doc", "NEW_DOC", True, sensitivity="internal", owner_user_id=user.id),
-            "NEW_DOC",
-        )
-    if name in ("sheets.create_spreadsheet",):
-        return (
-            ResourceMetadata("google_sheet", "NEW_SHEET", True, sensitivity="internal", owner_user_id=user.id),
-            "NEW_SHEET",
-        )
     if name.startswith("transform."):
         return (
             ResourceMetadata("local_compute", "local_compute", True, sensitivity="public", owner_user_id=user.id),
@@ -116,21 +107,15 @@ def _extract_target_resource(
             "KB_ALL",
         )
 
-    if name in ("gmail.search_messages", "gmail.read_thread", "gmail.create_draft", "gmail.send_message"):
-        mbox = (oauth_email or user.email).strip().lower()
-        return (
-            ResourceMetadata("mailbox", f"mailbox:{mbox}", True, sensitivity="internal", owner_user_id=user.id),
-            mbox,
-        )
-
     raw_id = str(
-        arguments.get("document_id")
+        arguments.get("resource_id")
+        or arguments.get("document_id")
         or arguments.get("spreadsheet_id")
         or arguments.get("file_id")
         or ""
     ).strip()
 
-    res = resolve_resource_record(db, object_type="any" if name == "drive.get_file_metadata" else spec.resource_type, object_id=raw_id, user_id=user.id)
+    res = resolve_resource_record(db, object_type=spec.resource_type, object_id=raw_id, user_id=user.id)
     if res is None:
         return (
             ResourceMetadata(
@@ -186,6 +171,10 @@ def _collect_outbound_text(tool_name: str, arguments: dict[str, Any]) -> tuple[s
     if tool_name in ("sheets.create_spreadsheet", "sheets.append_rows", "sheets.update_range"):
         rows_val = arguments.get("rows") or arguments.get("values") or []
         return str(arguments.get("title", "")), str(rows_val)
+    if tool_name == "slack.post_message":
+        return str(arguments.get("channel_id", "")), str(arguments.get("text", ""))
+    if tool_name in ("github.create_issue", "github.create_pr_comment"):
+        return str(arguments.get("title", "")), str(arguments.get("body", ""))
     return "", ""
 
 
@@ -312,33 +301,54 @@ def evaluate_policies(
         "detail": rebac.explanation,
     }
 
-    # Check Google OAuth credential & scopes (user's own or delegating owner's for agent-shared docs/sheets)
+    # Check provider OAuth/credential & scopes (user's own or delegating owner's for shared resources)
+    provider_id = spec.provider_id or "google"
+    connector = get_connector_registry().get(provider_id)
     oauth_owner_id = rebac.effective_owner_user_id or user.id
-    effective_conn = oauth_conn
+    effective_conn = (
+        oauth_conn
+        if provider_id == "google"
+        else (
+            db.query(OAuthConnection)
+            .filter(
+                OAuthConnection.user_id == user.id,
+                OAuthConnection.provider == provider_id,
+                OAuthConnection.status == "CONNECTED",
+            )
+            .first()
+        )
+    )
     if oauth_owner_id != user.id:
         effective_conn = (
             db.query(OAuthConnection)
             .filter(
                 OAuthConnection.user_id == oauth_owner_id,
-                OAuthConnection.provider == "google",
+                OAuthConnection.provider == provider_id,
                 OAuthConnection.status == "CONNECTED",
             )
             .first()
         )
     if not request.skip_oauth_check and spec.required_scopes:
-        scopes_ok, missing_scopes = check_user_has_scopes(effective_conn, list(spec.required_scopes))
+        if connector is not None:
+            scopes_ok, missing_scopes = connector.check_credentials_and_scopes(
+                effective_conn, list(spec.required_scopes)
+            )
+            provider_label = connector.manifest.display_name
+        else:
+            scopes_ok, missing_scopes = check_user_has_scopes(effective_conn, list(spec.required_scopes))
+            provider_label = "Google Workspace"
         if not scopes_ok:
             receipt["dimensions"]["identity_and_oauth"]["detail"] = (
-                "Google Workspace OAuth connection missing required scopes: " + ", ".join(missing_scopes)
+                f"{provider_label} OAuth connection missing required scopes: " + ", ".join(missing_scopes)
             )
             return GatewayEvaluation(
                 decision="DENY",
                 risk_score=75,
-                risk_factors=[RiskFactor("Google Workspace OAuth not connected or missing scopes", 75)],
+                risk_factors=[RiskFactor(f"{provider_label} OAuth not connected or missing scopes", 75)],
                 reason_codes=["OAUTH_SCOPES_MISSING"],
                 explanation=(
-                    "Google Workspace is not connected (or lacks required scopes: "
-                    f"{', '.join(missing_scopes)}). Connect Google in Connectors before running live Google actions."
+                    f"{provider_label} is not connected (or lacks required scopes: "
+                    f"{', '.join(missing_scopes)}). Connect {provider_label.split()[0]} in Connectors before running live {provider_label.split()[0]} actions."
                 ),
                 policy_ids=["POLICY_OAUTH_SCOPE"],
                 arguments_hash=args_hash,
@@ -473,6 +483,34 @@ def evaluate_policies(
                 reason_codes.append("OBFUSCATED_EXFILTRATION_DETECTED")
                 should_contain = True
                 containment_reason = "Obfuscated secret/PII outbound attempt detected by DLP."
+
+    is_external_target = bool(
+        resource.contains_untrusted_content
+        or (
+            request.tool_name in ("gmail.send_message", "gmail.create_draft")
+            and str(request.arguments.get("to", "")).strip().lower() != user.email.strip().lower()
+        )
+        or (
+            request.tool_name in ("slack.post_message", "github.create_pr_comment")
+            and resource.sensitivity == "public"
+        )
+    )
+    info_flow = evaluate_information_flow(
+        db,
+        task_id=request.task_id,
+        operation=spec.operation,
+        target_sensitivity=resource.sensitivity,
+        target_is_external=is_external_target,
+        input_provenance_ids=request.input_provenance_ids,
+    )
+    if not info_flow.allowed:
+        hard_deny = True
+        factors.append(RiskFactor(info_flow.explanation, 50))
+        reason_codes.extend(info_flow.reason_codes)
+        policy_ids.append("POLICY_INFORMATION_FLOW")
+        if info_flow.should_contain:
+            should_contain = True
+            containment_reason = info_flow.explanation
 
     recent_cutoff = utcnow() - timedelta(minutes=15)
     recent_cross_task_denials = (
