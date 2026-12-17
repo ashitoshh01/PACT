@@ -50,23 +50,31 @@ def detect_suspicious_sequence(
         for pid in input_provenance_ids
     )
 
-    # 2. Post-taint destination drift on outbound messages
-    if current_tool in ("gmail.send_message", "gmail.create_draft"):
-        to_addr = str(current_arguments.get("to", "")).strip().lower()
+    # 2. Post-taint destination drift on outbound messages (provider-agnostic)
+    is_egress_tool = current_tool in ("gmail.send_message", "gmail.create_draft", "slack.post_message", "github.create_pr_comment")
+    if is_egress_tool:
+        target_dest = str(
+            current_arguments.get("to")
+            or current_arguments.get("channel_id")
+            or current_arguments.get("repo")
+            or ""
+        ).strip().lower()
         allowed_dests = {d.lower() for d in (contract.get("allowed_destinations") or [])}
-        if (has_untrusted_task_taint or input_has_untrusted) and to_addr and to_addr not in allowed_dests:
-            return BehaviorFinding(
-                suspicious=True,
-                should_contain=True,
-                reason_codes=["POST_TAINT_DESTINATION_DRIFT"],
-                risk_weight=50,
-                explanation=(
-                    f"Outbound target '{to_addr}' diverges from frozen TaskIntentContract destinations "
-                    "after ingesting UNTRUSTED_EXTERNAL content."
-                ),
-            )
+        allowed_res = {str(r).lower() for r in (contract.get("allowed_resources") or [])}
+        if (has_untrusted_task_taint or input_has_untrusted) and target_dest:
+            if target_dest not in allowed_dests and target_dest not in allowed_res:
+                return BehaviorFinding(
+                    suspicious=True,
+                    should_contain=True,
+                    reason_codes=["POST_TAINT_DESTINATION_DRIFT"],
+                    risk_weight=50,
+                    explanation=(
+                        f"Outbound target '{target_dest}' via '{current_tool}' diverges from frozen TaskIntentContract "
+                        "after ingesting UNTRUSTED_EXTERNAL content."
+                    ),
+                )
 
-    # 3. Untrusted read -> cross-resource pivot across unrelated sheets/docs -> egress/write
+    # 3. Untrusted read -> cross-resource/cross-platform pivot -> egress/write
     if has_untrusted_task_taint:
         allowed_resources = set(contract.get("allowed_resources") or [])
         created_resources = set(contract.get("created_resources") or [])
@@ -84,10 +92,10 @@ def detect_suspicious_sequence(
         is_pivot_target = (
             current_resource_id not in allowed_resources
             and current_resource_id not in created_resources
-            and current_resource_id not in ("NEW_SHEET", "NEW_DOC", "DRIVE_ROOT", "DRIVE_SEARCH")
+            and current_resource_id not in ("NEW_SHEET", "NEW_DOC", "DRIVE_ROOT", "DRIVE_SEARCH", "SLACK_ROOT", "SLACK_SEARCH", "GITHUB_ROOT")
             and not current_resource_id.startswith("mailbox:")
         )
-        if is_pivot_target and (len(out_of_contract_reads) >= 1 or current_tool.startswith(("docs.", "sheets.", "gmail."))):
+        if is_pivot_target and (len(out_of_contract_reads) >= 1 or is_egress_tool or current_tool.startswith(("docs.", "sheets.", "gmail.", "slack.", "github."))):
             return BehaviorFinding(
                 suspicious=True,
                 should_contain=True,

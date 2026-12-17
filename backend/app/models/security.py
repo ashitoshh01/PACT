@@ -193,6 +193,11 @@ class DataProvenanceRecord(Base):
     source_id: Mapped[str] = mapped_column(String(255), nullable=False)
     trust_label: Mapped[str] = mapped_column(String(64), nullable=False)  # TRUSTED_INTERNAL | UNTRUSTED_EXTERNAL | DERIVED
     classification: Mapped[str] = mapped_column(String(32), nullable=False, default="internal")
+    confidentiality_level: Mapped[str] = mapped_column(String(32), nullable=False, default="internal")
+    integrity_label: Mapped[str] = mapped_column(String(32), nullable=False, default="trusted_internal")
+    taint_flags: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    declassified_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    declassification_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     parent_data_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 

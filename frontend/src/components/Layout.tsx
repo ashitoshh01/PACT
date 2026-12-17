@@ -134,10 +134,15 @@ export function Layout() {
     },
     {
       to: '/connectors',
-      label: 'Google Connectors',
+      label: 'Connectors',
       icon: Plug,
       badge: workspaceData?.google_connected ? 'Live' : undefined,
       badgeTone: 'bg-emerald-100 text-emerald-700',
+    },
+    {
+      to: '/mcp-gateway',
+      label: 'MCP Gateway',
+      icon: ShieldCheck,
     },
     {
       to: '/access',

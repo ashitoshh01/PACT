@@ -3,31 +3,31 @@ import urllib.parse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from app.connectors.google import drive_adapter
 from app.connectors.google.oauth_client import (
     ALLOWED_GOOGLE_SCOPES,
     WORKSPACE_SCOPES,
     build_google_auth_url,
     decrypt_token,
+    encrypt_token,
     exchange_code_for_tokens,
     fetch_google_userinfo,
-    get_valid_google_access_token_async,
     redact_secrets,
     revoke_google_token,
     sign_oauth_state,
     upsert_oauth_connection,
     verify_oauth_state,
 )
+from app.connectors.registry import get_connector_registry
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import decode_access_token, extract_token_from_request, get_current_user
 from app.models.oauth import OAuthConnection
 from app.models.security import AuditLog
 from app.models.user import User
-from app.security.contracts import gateway_execution_context
-from app.security.rebac import register_resource
+from app.security.gateway import execute_gateway_tool_async
 
 
 router = APIRouter(prefix="/connectors", tags=["connectors"])
@@ -56,6 +56,34 @@ def get_connector_status(
             "updated_at": conn.updated_at.isoformat() if conn else None,
         },
     }
+
+
+@router.get("/catalog")
+def get_connector_catalog(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return all registered connectors, sanitized connection status, and tool metadata."""
+    registry = get_connector_registry()
+    items = []
+    for connector in registry.list_connectors():
+        items.append(
+            {
+                "manifest": connector.manifest.to_dict(),
+                "connection": connector.get_connection_status(db, user_id=current_user.id),
+                "tools": [
+                    {
+                        "name": t.name,
+                        "description": t.description,
+                        "operation": t.operation,
+                        "resource_type": t.resource_type,
+                        "is_write": t.is_write,
+                    }
+                    for t in connector.get_tools()
+                ],
+            }
+        )
+    return {"connectors": items}
 
 
 @router.get("/google/connect")
@@ -176,39 +204,148 @@ async def connect_google_callback(
     )
 
 
+async def _run_provider_sync(
+    provider: str,
+    *,
+    current_user: User,
+    db: Session,
+) -> dict:
+    connector = get_connector_registry().get(provider)
+    if connector is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown connector '{provider}'.")
+    sync_spec = connector.get_sync_tool_spec()
+    if sync_spec is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Connector '{provider}' does not support resource sync.",
+        )
+    try:
+        listing, _, _ = await execute_gateway_tool_async(
+            db,
+            user=current_user,
+            actor_id="system:connector_sync",
+            task_title=sync_spec["task_title"],
+            task_prompt=sync_spec["task_prompt"],
+            scenario_type="connector_sync",
+            tool_name=sync_spec["tool_name"],
+            operation=sync_spec["operation"],
+            resource_type=sync_spec["resource_type"],
+            resource_id=sync_spec["resource_id"],
+            arguments=sync_spec["arguments"],
+        )
+    except PermissionError as exc:
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    synced = connector.register_synced_resources(db, user_id=current_user.id, listing=listing)
+    db.commit()
+    return {"synced_count": len(synced), "resources": synced}
+
+
 @router.post("/google/sync")
 async def sync_google_drive_resources(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Fetch real Google Drive Docs/Sheets/Folders and register them in resource_registry."""
-    try:
-        access_token, _ = await get_valid_google_access_token_async(
-            db, user_id=current_user.id, required_scopes=["drive_any"]
-        )
-        with gateway_execution_context():
-            listing = await drive_adapter.list_files_async(access_token, page_size=50)
-    except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    """Fetch real Google Drive Docs/Sheets/Folders via PactGateway and register them in resource_registry."""
+    return await _run_provider_sync("google", current_user=current_user, db=db)
 
-    synced = []
-    for f in listing.get("files", []):
-        rtype = f.get("resource_type")
-        if rtype not in ("google_doc", "google_sheet", "drive_folder"):
-            continue
-        reg = register_resource(
-            db,
-            owner_user_id=current_user.id,
-            external_id=str(f["file_id"]),
-            resource_type=rtype,
-            title=str(f.get("title") or f["file_id"]),
-            sensitivity="internal",
-            web_view_link=f.get("web_view_link"),
-            metadata_json={"mime_type": f.get("mime_type"), "modified_time": f.get("modified_time")},
+
+@router.post("/{provider}/sync")
+async def sync_provider_resources(
+    provider: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Sync resources for any registered connector through PactGateway."""
+    return await _run_provider_sync(provider, current_user=current_user, db=db)
+
+
+class ProviderConfigureRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    access_token: str = Field(..., min_length=4, max_length=2000)
+    account_label: Optional[str] = Field(default=None, max_length=255)
+    scopes: list[str] = Field(default_factory=list)
+
+
+@router.post("/{provider}/configure")
+def configure_provider_connection(
+    provider: str,
+    payload: ProviderConfigureRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Store encrypted token/PAT credentials for non-redirect connectors (e.g. Slack, GitHub)."""
+    pid = provider.strip().lower()
+    connector = get_connector_registry().get(pid)
+    if connector is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown connector '{provider}'.")
+    scopes = list(dict.fromkeys(payload.scopes or list(connector.manifest.required_scopes)))
+    conn = (
+        db.query(OAuthConnection)
+        .filter(OAuthConnection.user_id == current_user.id, OAuthConnection.provider == pid)
+        .first()
+    )
+    if conn is None:
+        conn = OAuthConnection(
+            user_id=current_user.id,
+            provider=pid,
+            provider_email=(payload.account_label or current_user.email)[:255],
+            encrypted_access_token=encrypt_token(payload.access_token.strip()),
+            granted_scopes=scopes,
+            status="CONNECTED",
         )
-        synced.append({"id": reg.id, "external_id": reg.external_id, "title": reg.title, "resource_type": reg.resource_type})
+        db.add(conn)
+    else:
+        conn.provider_email = (payload.account_label or current_user.email)[:255]
+        conn.encrypted_access_token = encrypt_token(payload.access_token.strip())
+        conn.granted_scopes = scopes
+        conn.status = "CONNECTED"
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            environment="protected",
+            event_type="CONNECTOR_CONFIGURED",
+            actor=current_user.email,
+            resource_type="oauth_connection",
+            resource_id=pid,
+            decision="ALLOW",
+            risk_score=10,
+            reason_codes=["CONNECTOR_CREDENTIAL_STORED"],
+            summary=f"Configured encrypted credential for '{pid}' connector.",
+            context_json={"provider": pid, "scopes": scopes},
+        )
+    )
     db.commit()
-    return {"synced_count": len(synced), "resources": synced}
+    return {"status": "connected", "connection": connector.get_connection_status(db, user_id=current_user.id)}
+
+
+@router.post("/{provider}/disconnect")
+def disconnect_provider(
+    provider: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Revoke/disconnect any connector for the current user."""
+    pid = provider.strip().lower()
+    connector = get_connector_registry().get(pid)
+    if connector is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown connector '{provider}'.")
+    conn = (
+        db.query(OAuthConnection)
+        .filter(OAuthConnection.user_id == current_user.id, OAuthConnection.provider == pid)
+        .first()
+    )
+    if conn is None:
+        return {"status": "already_disconnected"}
+    conn.status = "REVOKED"
+    conn.encrypted_access_token = ""
+    conn.encrypted_refresh_token = None
+    db.commit()
+    return {"status": "disconnected"}
 
 
 @router.post("/google/disconnect")

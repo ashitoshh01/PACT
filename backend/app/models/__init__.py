@@ -1,4 +1,5 @@
 from app.models.automation import Automation, AutomationRun
+from app.models.mcp import McpAgentClient, UpstreamMcpServer
 from app.models.conversation import Conversation, Message
 from app.models.knowledge import (
     KBChildChunk,
@@ -51,6 +52,8 @@ __all__ = [
     "RebacTuple",
     "Automation",
     "AutomationRun",
+    "McpAgentClient",
+    "UpstreamMcpServer",
     "Task",
     "TaskStep",
     "AgentAction",

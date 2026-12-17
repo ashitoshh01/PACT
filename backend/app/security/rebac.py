@@ -241,6 +241,9 @@ def resolve_access(
         "DRIVE_SEARCH",
         "KB_ALL",
         "KB_LIST",
+        "SLACK_ROOT",
+        "SLACK_SEARCH",
+        "GITHUB_ROOT",
     ):
         return RebacResolution(
             allowed=True,

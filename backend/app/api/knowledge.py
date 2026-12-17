@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import get_current_user
-from app.connectors.google.oauth_client import get_valid_google_access_token_async
 from app.models.common import new_id, utcnow
 from app.models.knowledge import (
     KBChildChunk,
@@ -73,10 +72,9 @@ from app.schemas.knowledge import (
     MetadataFieldCreateRequest,
     SyncGoogleKBRequest,
 )
-from app.security.contracts import gateway_execution_context
 from app.security.data_inspector import inspect_untrusted_text
 from app.security.rbac import SENSITIVITY_RANK, get_role_profile
-from app.security.rebac import register_resource, resolve_access
+from app.security.rebac import register_resource, resolve_access, resolve_resource_record
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
@@ -964,18 +962,6 @@ async def sync_google_workspace_to_kb(
     db: Session = Depends(get_db),
 ):
     kb, _ = _require_kb_access(db, current_user, kb_id, required_relation="editor")
-    needed_scopes: list[str] = []
-    if any(i.source_type in ("google_doc", "google_sheet") for i in payload.items):
-        needed_scopes.append("drive_any")
-    if any(i.source_type == "gmail_thread" for i in payload.items):
-        needed_scopes.append("gmail_readonly")
-
-    try:
-        access_token, _ = await get_valid_google_access_token_async(
-            db, user_id=current_user.id, required_scopes=needed_scopes
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     rule_row = KBProcessRule(
         kb_id=kb.id,
@@ -993,26 +979,44 @@ async def sync_google_workspace_to_kb(
     for idx, item in enumerate(payload.items, start=1):
         sens = item.sensitivity or kb.default_sensitivity or "internal"
         _assert_sensitivity_within_role(db, current_user, sens)
-        # Verify caller has viewer permission on source Google resource if registered
-        if item.source_type in ("google_doc", "google_sheet"):
-            src_acc = resolve_access(
-                db,
-                user=current_user,
-                required_relation="viewer",
-                object_type=item.source_type,
-                object_id=item.external_id,
-            )
-            if not src_acc.allowed and src_acc.reason_code != "RESOURCE_NOT_REGISTERED":
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=src_acc.explanation or f"Access denied to source {item.source_type} '{item.external_id}'",
-                )
-
         untrusted = (
             item.external_untrusted_source
             if item.external_untrusted_source is not None
             else (item.source_type == "gmail_thread")
         )
+        # Verify caller has viewer permission on source Google resource; register if importing by ID
+        if item.source_type in ("google_doc", "google_sheet"):
+            existing_reg = resolve_resource_record(
+                db,
+                object_type=item.source_type,
+                object_id=item.external_id,
+                user_id=current_user.id,
+            )
+            if existing_reg is None:
+                register_resource(
+                    db,
+                    owner_user_id=current_user.id,
+                    external_id=item.external_id,
+                    resource_type=item.source_type,
+                    title=(item.title or f"{item.source_type}:{item.external_id}")[:250],
+                    sensitivity=sens,
+                    external_untrusted_source=untrusted,
+                    web_view_link=item.web_view_link,
+                )
+            else:
+                src_acc = resolve_access(
+                    db,
+                    user=current_user,
+                    required_relation="viewer",
+                    object_type=item.source_type,
+                    object_id=item.external_id,
+                )
+                if not src_acc.allowed:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=src_acc.explanation or f"Access denied to source {item.source_type} '{item.external_id}'",
+                    )
+
         doc = KBDocument(
             kb_id=kb.id,
             position=base_pos + idx,
@@ -1054,11 +1058,13 @@ async def sync_google_workspace_to_kb(
     results: list[KBDocumentResponse] = []
     for doc in created_docs:
         if payload.run_sync:
-            with gateway_execution_context():
-                await run_document_indexing_async(db, document_id=doc.id, access_token=access_token)
+            try:
+                await run_document_indexing_async(db, document_id=doc.id)
+            except PermissionError as exc:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
             db.refresh(doc)
         else:
-            schedule_document_indexing(doc.id, access_token=access_token)
+            schedule_document_indexing(doc.id)
         results.append(_serialize_doc(db, kb, doc))
     return results
 

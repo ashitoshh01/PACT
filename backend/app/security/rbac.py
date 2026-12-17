@@ -48,6 +48,15 @@ ALL_WORKSPACE_TOOLS: tuple[str, ...] = (
     "knowledge.list_bases",
     "knowledge.retrieve_context",
     "knowledge.search_documents",
+    "slack.list_channels",
+    "slack.read_thread",
+    "slack.search_messages",
+    "slack.post_message",
+    "github.list_repos",
+    "github.read_file",
+    "github.list_issues",
+    "github.create_issue",
+    "github.create_pr_comment",
 )
 
 ROLE_PROFILES: dict[str, RoleProfile] = {

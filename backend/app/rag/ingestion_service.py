@@ -24,6 +24,7 @@ from app.models.knowledge import (
 )
 from app.models.rebac import RebacTuple, ResourceRegistry
 from app.models.security import AuditLog, Event, Notification
+from app.models.user import User
 from app.rag.cleaner import CleanProcessor
 from app.rag.embedding import CacheEmbedding, resolve_embedding_provider
 from app.rag.embedding.token_counter import calculate_segment_token_counts, calculate_tokens
@@ -41,6 +42,7 @@ from app.rag.storage import LocalBlobStorage
 from app.rag.summaries import SummaryIndexService
 from app.rag.vdb import get_vector_store
 from app.security.data_inspector import inspect_outbound_payload, inspect_untrusted_text
+from app.security.gateway import execute_gateway_tool_async
 from app.security.rbac import SENSITIVITY_RANK
 from app.security.rebac import ensure_rebac_tuple, register_resource
 from app.services.event_service import broadcaster
@@ -280,6 +282,44 @@ def _sync_document_metadata_bindings(
     db.flush()
 
 
+async def fetch_google_source_via_gateway_async(
+    db: Session,
+    *,
+    user: User,
+    source_type: str,
+    external_id: str,
+    actor_id: str = "system:kb_ingestion",
+) -> dict[str, Any]:
+    """Fetch Google Docs/Sheets/Gmail content strictly through PactGateway and ProtectedToolExecutor."""
+    if source_type == "google_doc":
+        tool_name, res_type, args = "docs.read_doc", "google_doc", {"document_id": external_id}
+    elif source_type == "google_sheet":
+        tool_name, res_type, args = (
+            "sheets.read_range",
+            "google_sheet",
+            {"spreadsheet_id": external_id, "range": "A1:Z200"},
+        )
+    elif source_type == "gmail_thread":
+        tool_name, res_type, args = "gmail.read_thread", "gmail_thread", {"thread_id": external_id}
+    else:
+        raise ValueError(f"Unsupported Google source_type '{source_type}'.")
+
+    result, _, _ = await execute_gateway_tool_async(
+        db,
+        user=user,
+        actor_id=actor_id,
+        task_title=f"KB Google Ingestion ({source_type})",
+        task_prompt=f"Ingest {source_type} {external_id} into PACT knowledge base.",
+        scenario_type="kb_ingestion",
+        tool_name=tool_name,
+        operation="read",
+        resource_type=res_type,
+        resource_id=external_id,
+        arguments=args,
+    )
+    return result
+
+
 async def run_document_indexing_async(
     db: Session,
     *,
@@ -322,7 +362,17 @@ async def run_document_indexing_async(
 
     storage = LocalBlobStorage()
     try:
-        # 1. Extract raw documents
+        # 1. Extract raw documents (Google sources must go through PactGateway + ProtectedToolExecutor)
+        if kb_doc.data_source_type != "upload_file" and preloaded_payload is None and not access_token:
+            actor_user = db.get(User, kb_doc.created_by or kb.owner_user_id)
+            if actor_user is None:
+                raise ValueError("Cannot authorize Google KB ingestion: triggering user no longer exists.")
+            preloaded_payload = await fetch_google_source_via_gateway_async(
+                db,
+                user=actor_user,
+                source_type=kb_doc.data_source_type,
+                external_id=kb_doc.source_external_id or kb_doc.name,
+            )
         extracted_docs = _extract_documents_for_kb_doc(
             db,
             kb_doc=kb_doc,
@@ -678,15 +728,15 @@ async def run_document_indexing_async(
         raise
 
 
-async def _background_index_runner(document_id: str, access_token: str = "") -> None:
+async def _background_index_runner(document_id: str) -> None:
     try:
         with SessionLocal() as db:
-            await run_document_indexing_async(db, document_id=document_id, access_token=access_token)
+            await run_document_indexing_async(db, document_id=document_id)
     finally:
         _INDEXING_TASKS.pop(document_id, None)
 
 
-def schedule_document_indexing(document_id: str, *, access_token: str = "") -> None:
+def schedule_document_indexing(document_id: str) -> None:
     """In-process after-commit task dispatcher replacing Celery/Redis workers."""
     existing = _INDEXING_TASKS.get(document_id)
     if existing and not existing.done():
@@ -696,7 +746,7 @@ def schedule_document_indexing(document_id: str, *, access_token: str = "") -> N
     except RuntimeError:
         return
     _INDEXING_TASKS[document_id] = loop.create_task(
-        _background_index_runner(document_id, access_token=access_token)
+        _background_index_runner(document_id)
     )
 
 

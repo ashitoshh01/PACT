@@ -237,6 +237,10 @@ def build_frozen_intent_contract(
         allowed_resources.append("NEW_DOC")
     if any(k in lower for k in ("list", "search", "find", "files", "drive", "folder", "docs", "sheets")):
         allowed_resources.extend(["DRIVE_ROOT", "DRIVE_SEARCH"])
+    if any(k in lower for k in ("slack", "channel")):
+        allowed_resources.extend(["SLACK_ROOT", "SLACK_SEARCH"])
+    if any(k in lower for k in ("github", "repo", "repository")):
+        allowed_resources.append("GITHUB_ROOT")
 
     query_constraints: dict[str, str] = {}
     is_email_read_search = any(
@@ -447,7 +451,17 @@ def verify_against_contract(
                 )
 
     # Resource check for Google Docs/Sheets/Folders/Mailboxes/Knowledge Bases (no exemptions for NEW_*/DRIVE_*)
-    if resource_type in ("google_doc", "google_sheet", "drive_folder", "mailbox", "knowledge_base", "kb_document"):
+    if resource_type in (
+        "google_doc",
+        "google_sheet",
+        "drive_folder",
+        "mailbox",
+        "knowledge_base",
+        "kb_document",
+        "slack_channel",
+        "github_repo",
+        "upstream_mcp_server",
+    ):
         allowed_res = set(contract.get("allowed_resources") or [])
         amended_res = {
             a.get("added_resource_id")
