@@ -28,6 +28,7 @@ from app.models.oauth import OAuthConnection
 from app.models.security import AuditLog
 from app.models.user import User
 from app.security.gateway import execute_gateway_tool_async
+from app.security.rebac import register_resource
 
 
 router = APIRouter(prefix="/connectors", tags=["connectors"])
