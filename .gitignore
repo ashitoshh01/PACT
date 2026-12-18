@@ -12,6 +12,7 @@ venv/
 *.egg-info/
 .coverage
 *.db
+*.db-journal
 *.sqlite*
 
 # Node / Frontend
@@ -24,3 +25,7 @@ frontend/.vite/
 .DS_Store
 .vscode/
 .idea/
+
+# Excluded local reference / scratch folders
+dify/
+P/

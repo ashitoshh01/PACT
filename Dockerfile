@@ -24,7 +24,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/ ./
 COPY --from=frontend-builder /frontend/dist /app/static_frontend
-RUN chmod +x /app/start.sh
+RUN mkdir -p /app/data/knowledge && sed -i 's/\r$//' /app/start.sh && chmod +x /app/start.sh
 
 EXPOSE 8000
 
