@@ -13,13 +13,18 @@ import {
   FolderOpen,
   Lock,
   Mail,
+  Mic,
+  MicOff,
   Plug,
   RotateCw,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Square,
   Table2,
+  Volume2,
+  VolumeX,
   X,
   XCircle,
 } from 'lucide-react'
@@ -28,6 +33,15 @@ import { api, subscribeSSE } from '@/lib/api'
 import { AttackChainGraph } from '@/components/AttackChainGraph'
 import { Button, SensitivityBadge, StatusPill } from '@/components/ui/primitives'
 import { formatDateTime } from '@/lib/utils'
+import {
+  createSpeechRecognition,
+  getSpeakableMessageText,
+  isSpeechRecognitionSupported,
+  isSpeechSynthesisSupported,
+  speakText,
+  stopSpeaking,
+  type SpeechRecognitionLike,
+} from '@/lib/voice'
 import type { ChatMessage, CitationItem, ConversationDetail, KnowledgeBase, TaskDetail } from '@/types'
 
 function getTimeGreeting(date = new Date()): string {
@@ -52,8 +66,14 @@ export function ChatWorkspacePage() {
   const [actionBusy, setActionBusy] = useState(false)
   const [availableKBs, setAvailableKBs] = useState<KnowledgeBase[]>([])
   const [selectedKbIds, setSelectedKbIds] = useState<string[]>([])
+  const [isListening, setIsListening] = useState(false)
+  const [voiceAutoSpeak, setVoiceAutoSpeak] = useState(false)
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null)
 
   const bottomRef = useRef<HTMLDivElement>(null)
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
+  const basePromptBeforeListenRef = useRef('')
+  const lastSpokenMsgIdRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (typeof api.listKnowledgeBases === 'function') {
@@ -78,12 +98,27 @@ export function ChatWorkspacePage() {
   }, [])
 
   useEffect(() => {
+    stopSpeaking()
+    setSpeakingMessageId(null)
+    if (recognitionRef.current) {
+      recognitionRef.current.abort()
+      recognitionRef.current = null
+      setIsListening(false)
+    }
     if (!conversationId) {
       setConversation(null)
+      lastSpokenMsgIdRef.current = null
       return
     }
     void loadConversation(conversationId)
   }, [conversationId, loadConversation])
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking()
+      recognitionRef.current?.abort()
+    }
+  }, [])
 
   // Refresh active conversation whenever a task workspace SSE event arrives
   useEffect(() => {
@@ -129,9 +164,106 @@ export function ChatWorkspacePage() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [conversation?.messages.length])
 
+  // Auto-speak new completed assistant responses when Voice Mode is enabled
+  useEffect(() => {
+    if (!voiceAutoSpeak || !conversation?.messages?.length) return
+    const latest = conversation.messages[conversation.messages.length - 1]
+    if (!latest || latest.role !== 'assistant' || latest.id === lastSpokenMsgIdRef.current) return
+    const taskStatus = latest.task?.status
+    if (taskStatus && ['QUEUED', 'PLANNING', 'RUNNING'].includes(taskStatus)) return
+
+    const text = getSpeakableMessageText(latest)
+    if (!text) return
+    lastSpokenMsgIdRef.current = latest.id
+    speakText(text, {
+      onStart: () => setSpeakingMessageId(latest.id),
+      onEnd: () => setSpeakingMessageId((curr) => (curr === latest.id ? null : curr)),
+      onError: () => setSpeakingMessageId((curr) => (curr === latest.id ? null : curr)),
+    })
+  }, [voiceAutoSpeak, conversation?.messages])
+
+  const handleToggleSpeak = (msg: ChatMessage) => {
+    if (speakingMessageId === msg.id) {
+      stopSpeaking()
+      setSpeakingMessageId(null)
+      return
+    }
+    if (!isSpeechSynthesisSupported()) {
+      setError('Voice playback is not supported in this browser.')
+      return
+    }
+    const text = getSpeakableMessageText(msg)
+    if (!text) return
+    lastSpokenMsgIdRef.current = msg.id
+    speakText(text, {
+      onStart: () => setSpeakingMessageId(msg.id),
+      onEnd: () => setSpeakingMessageId((curr) => (curr === msg.id ? null : curr)),
+      onError: () => setSpeakingMessageId((curr) => (curr === msg.id ? null : curr)),
+    })
+  }
+
+  const handleToggleListen = () => {
+    if (isListening) {
+      recognitionRef.current?.stop()
+      setIsListening(false)
+      return
+    }
+    if (!isSpeechRecognitionSupported()) {
+      setError('Voice microphone input is not supported in this browser. Try Chrome or Edge.')
+      return
+    }
+    const recognition = createSpeechRecognition()
+    if (!recognition) return
+
+    stopSpeaking()
+    setSpeakingMessageId(null)
+    setError(null)
+    basePromptBeforeListenRef.current = prompt.trim()
+
+    // Enable voice reply automatically when the user initiates voice input
+    setVoiceAutoSpeak(true)
+
+    recognition.onresult = (event) => {
+      let transcript = ''
+      for (let i = 0; i < event.results.length; i += 1) {
+        transcript += event.results[i][0].transcript
+      }
+      const prefix = basePromptBeforeListenRef.current
+      const combined = prefix ? `${prefix} ${transcript.trim()}` : transcript.trim()
+      setPrompt(combined)
+    }
+
+    recognition.onerror = (event) => {
+      setIsListening(false)
+      if (event.error !== 'aborted' && event.error !== 'no-speech') {
+        setError(`Microphone error: ${event.error}`)
+      }
+    }
+
+    recognition.onend = () => {
+      setIsListening(false)
+      recognitionRef.current = null
+    }
+
+    recognitionRef.current = recognition
+    try {
+      recognition.start()
+      setIsListening(true)
+    } catch {
+      setIsListening(false)
+      setError('Unable to start microphone. Please check browser microphone permissions.')
+    }
+  }
+
   const sendPromptText = async (rawText: string) => {
     const text = rawText.trim()
     if (!text || sending) return
+    if (isListening) {
+      recognitionRef.current?.stop()
+      setIsListening(false)
+    }
+    stopSpeaking()
+    setSpeakingMessageId(null)
     setSending(true)
     setError(null)
     try {
@@ -223,6 +355,8 @@ export function ChatWorkspacePage() {
               key={msg.id}
               msg={msg}
               actionBusy={actionBusy || sending}
+              isSpeaking={speakingMessageId === msg.id}
+              onToggleSpeak={() => handleToggleSpeak(msg)}
               onApprove={handleApproval}
               onAmendScope={handleAmendScope}
               onInspect={(t) => setInspectTask(t)}
@@ -307,14 +441,56 @@ export function ChatWorkspacePage() {
                   <option value="normal">Priority: Normal</option>
                   <option value="high">Priority: High</option>
                 </select>
-                <span className="hidden sm:inline text-[11px] text-slate-400">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !voiceAutoSpeak
+                    setVoiceAutoSpeak(next)
+                    if (!next) {
+                      stopSpeaking()
+                      setSpeakingMessageId(null)
+                    }
+                  }}
+                  title={voiceAutoSpeak ? 'Disable automatic voice replies' : 'Enable automatic voice replies'}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                    voiceAutoSpeak
+                      ? 'border-blue-200 bg-blue-50 text-[#2563EB]'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {voiceAutoSpeak ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                  <span>{voiceAutoSpeak ? 'Voice On' : 'Voice Off'}</span>
+                </button>
+                {isListening && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-600">
+                    <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
+                    Listening...
+                  </span>
+                )}
+                <span className="hidden md:inline text-[11px] text-slate-400">
                   Protected by 4D RBAC + ReBAC + Intent Contract
                 </span>
               </div>
-              <Button type="submit" size="sm" disabled={!prompt.trim() || sending}>
-                <Send className="h-3.5 w-3.5" />
-                {sending ? 'Sending...' : 'Send'}
-              </Button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleToggleListen}
+                  disabled={sending}
+                  aria-label={isListening ? 'Stop voice input' : 'Start voice input'}
+                  title={isListening ? 'Stop listening' : 'Speak your prompt'}
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
+                    isListening
+                      ? 'border-red-300 bg-red-50 text-red-600 ring-2 ring-red-200'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  } disabled:opacity-50`}
+                >
+                  {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                </button>
+                <Button type="submit" size="sm" disabled={!prompt.trim() || sending}>
+                  <Send className="h-3.5 w-3.5" />
+                  {sending ? 'Sending...' : 'Send'}
+                </Button>
+              </div>
             </div>
           </div>
         </form>
@@ -620,6 +796,8 @@ function _suggestionIcon(kind?: string) {
 function MessageTurn({
   msg,
   actionBusy,
+  isSpeaking,
+  onToggleSpeak,
   onApprove,
   onAmendScope,
   onInspect,
@@ -627,6 +805,8 @@ function MessageTurn({
 }: {
   msg: ChatMessage
   actionBusy: boolean
+  isSpeaking: boolean
+  onToggleSpeak: () => void
   onApprove: (taskId: string, decisionId: string, approved: boolean) => Promise<void>
   onAmendScope: (taskId: string, decisionId: string, approved: boolean) => Promise<void>
   onInspect: (task: TaskDetail) => void
@@ -671,28 +851,56 @@ function MessageTurn({
 
       <div className="flex-1 min-w-0 space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
         {/* Status Header */}
-        {task && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusPill status={task.status} />
-              <span className="text-[11px] text-slate-500">
-                Planner: <strong className="text-slate-700">{task.llm_provider_used}</strong>
-              </span>
-              {task.is_contained && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-700">
-                  <Lock className="h-3 w-3" /> Contained
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {task ? (
+              <>
+                <StatusPill status={task.status} />
+                <span className="text-[11px] text-slate-500">
+                  Planner: <strong className="text-slate-700">{task.llm_provider_used}</strong>
                 </span>
-              )}
-            </div>
+                {task.is_contained && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-700">
+                    <Lock className="h-3 w-3" /> Contained
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="text-[11px] font-medium text-slate-500">PACT Assistant</span>
+            )}
+          </div>
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => onInspect(task)}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#2563EB] hover:underline"
+              onClick={onToggleSpeak}
+              aria-label={isSpeaking ? 'Stop speaking response' : 'Read response aloud'}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition-colors ${
+                isSpeaking
+                  ? 'bg-blue-50 text-[#2563EB]'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+              }`}
             >
-              <ShieldCheck className="h-3.5 w-3.5" /> Inspect 4D Receipt
+              {isSpeaking ? (
+                <>
+                  <Square className="h-3 w-3 fill-current" /> Stop
+                </>
+              ) : (
+                <>
+                  <Volume2 className="h-3.5 w-3.5" /> Speak
+                </>
+              )}
             </button>
+            {task && (
+              <button
+                type="button"
+                onClick={() => onInspect(task)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#2563EB] hover:underline"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" /> Inspect 4D Receipt
+              </button>
+            )}
           </div>
-        )}
+        </div>
 
         {/* Step Timeline */}
         {task && task.steps.length > 0 && (

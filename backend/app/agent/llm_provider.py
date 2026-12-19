@@ -386,8 +386,13 @@ def _rule_based_intent_plan(
             query = f"from:@{domain_match.group(1)}"
         elif from_name_match:
             query = f"from:{from_name_match.group(1).strip()}"
-        elif any(k in lower for k in ("starred", "important", "imp", "priority")) and "more" in lower:
-            query = "in:inbox (is:important OR is:starred)"
+        elif any(k in lower for k in ("starred", "important", "imp", "priority")):
+            if "starred" in lower and any(k in lower for k in ("important", "imp", "priority", "more")):
+                query = "in:inbox (is:important OR is:starred)"
+            elif "starred" in lower:
+                query = "in:inbox is:starred"
+            else:
+                query = "in:inbox is:important"
         else:
             query = "in:inbox"
 
