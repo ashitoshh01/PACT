@@ -1,14 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Clock, Play, Plus, Power, Trash2 } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, getCachedData } from '@/lib/api'
 import { Button, Card, CardHeader, EmptyState, StatusPill } from '@/components/ui/primitives'
 import { formatDateTime } from '@/lib/utils'
 import type { AutomationItem } from '@/types'
 
 export function AutomationsPage() {
-  const [items, setItems] = useState<AutomationItem[]>([])
-  const [loading, setLoading] = useState(true)
+  const [items, setItems] = useState<AutomationItem[]>(() => getCachedData<AutomationItem[]>('/automations') ?? [])
+  const [loading, setLoading] = useState(() => !getCachedData<AutomationItem[]>('/automations'))
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -69,13 +69,22 @@ export function AutomationsPage() {
   }
 
   const handleToggle = async (auto: AutomationItem) => {
-    await api.updateAutomation(auto.id, { enabled: !auto.enabled })
-    await load()
+    const nextEnabled = !auto.enabled
+    setItems((prev) => prev.map((it) => (it.id === auto.id ? { ...it, enabled: nextEnabled } : it)))
+    try {
+      await api.updateAutomation(auto.id, { enabled: nextEnabled })
+    } finally {
+      await load()
+    }
   }
 
   const handleDelete = async (id: string) => {
-    await api.deleteAutomation(id)
-    await load()
+    setItems((prev) => prev.filter((it) => it.id !== id))
+    try {
+      await api.deleteAutomation(id)
+    } finally {
+      await load()
+    }
   }
 
   if (loading) {

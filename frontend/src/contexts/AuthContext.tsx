@@ -1,5 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
-import { api, getStoredToken, setStoredToken, subscribeSSE } from '@/lib/api'
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { api, clearApiCache, getStoredToken, invalidateApiCache, setStoredToken, subscribeSSE } from '@/lib/api'
 import type {
   ConversationSummary,
   LLMStatus,
@@ -22,9 +22,10 @@ interface AuthContextValue {
   register: (email: string, password: string, displayName: string, role: string) => Promise<void>
   confirmRole: (role: string) => Promise<void>
   logout: () => Promise<void>
-  refreshNotifications: () => Promise<void>
-  refreshConversations: () => Promise<void>
-  refreshWorkspace: () => Promise<void>
+  refreshNotifications: (force?: boolean) => Promise<void>
+  refreshConversations: (force?: boolean) => Promise<void>
+  refreshWorkspace: (force?: boolean) => Promise<void>
+  setConversations: React.Dispatch<React.SetStateAction<ConversationSummary[]>>
   markRead: (id: string) => Promise<void>
   markAllRead: () => Promise<void>
 }
@@ -41,7 +42,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [unreadCount, setUnreadCount] = useState(0)
   const [lastWorkspaceEvent, setLastWorkspaceEvent] = useState<TaskEvent | null>(null)
 
-  const refreshNotifications = useCallback(async () => {
+  const sseRefreshTimerRef = useRef<number | null>(null)
+
+  const refreshNotifications = useCallback(async (force = false) => {
+    if (force) invalidateApiCache(['/notifications'])
     try {
       const res = await api.listNotifications()
       setNotifications(res.items)
@@ -51,7 +55,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  const refreshConversations = useCallback(async () => {
+  const refreshConversations = useCallback(async (force = false) => {
+    if (force) invalidateApiCache(['/conversations'])
     try {
       const list = await api.listConversations()
       setConversations(list)
@@ -60,7 +65,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  const refreshWorkspace = useCallback(async () => {
+  const refreshWorkspace = useCallback(async (force = false) => {
+    if (force) invalidateApiCache(['/workspace/data'])
     try {
       const ws = await api.getWorkspaceData()
       setWorkspaceData(ws)
@@ -74,13 +80,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const me = await api.me()
       setUser(me)
-      await Promise.all([refreshWorkspace(), refreshNotifications(), refreshConversations()])
+      setLoading(false)
+      // Hydrate secondary workspace data in the background without blocking UI render
+      void Promise.all([refreshWorkspace(), refreshNotifications(), refreshConversations()])
     } catch {
       if (getStoredToken()) {
         setStoredToken(null)
       }
       setUser(null)
-    } finally {
       setLoading(false)
     }
   }, [refreshWorkspace, refreshNotifications, refreshConversations])
@@ -93,10 +100,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!user) return
     const unsubscribe = subscribeSSE('/events/stream', (evt) => {
       setLastWorkspaceEvent(evt)
-      void refreshNotifications()
-      void refreshConversations()
+      if (sseRefreshTimerRef.current !== null) {
+        window.clearTimeout(sseRefreshTimerRef.current)
+      }
+      sseRefreshTimerRef.current = window.setTimeout(() => {
+        sseRefreshTimerRef.current = null
+        void refreshNotifications(true)
+        void refreshConversations(true)
+      }, 250)
     })
-    return () => unsubscribe()
+    return () => {
+      if (sseRefreshTimerRef.current !== null) {
+        window.clearTimeout(sseRefreshTimerRef.current)
+        sseRefreshTimerRef.current = null
+      }
+      unsubscribe()
+    }
   }, [user, refreshNotifications, refreshConversations])
 
   const login = async (email: string, password: string) => {
@@ -104,7 +123,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setStoredToken(res.access_token)
     setUser(res.user)
     if (res.llm_status) setLlmStatus(res.llm_status)
-    await Promise.all([refreshWorkspace(), refreshNotifications(), refreshConversations()])
+    void Promise.all([refreshWorkspace(), refreshNotifications(), refreshConversations()])
   }
 
   const register = async (email: string, password: string, displayName: string, role: string) => {
@@ -112,7 +131,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setStoredToken(res.access_token)
     setUser(res.user)
     if (res.llm_status) setLlmStatus(res.llm_status)
-    await Promise.all([refreshWorkspace(), refreshNotifications(), refreshConversations()])
+    void Promise.all([refreshWorkspace(), refreshNotifications(), refreshConversations()])
   }
 
   const confirmRole = async (role: string) => {
@@ -120,7 +139,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setStoredToken(res.access_token)
     setUser(res.user)
     if (res.llm_status) setLlmStatus(res.llm_status)
-    await Promise.all([refreshWorkspace(), refreshNotifications(), refreshConversations()])
+    void Promise.all([refreshWorkspace(), refreshNotifications(), refreshConversations()])
   }
 
   const logout = async () => {
@@ -128,6 +147,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await api.logout()
     } finally {
       setStoredToken(null)
+      clearApiCache()
       setUser(null)
       setWorkspaceData(null)
       setConversations([])
@@ -137,13 +157,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   const markRead = async (id: string) => {
-    await api.markNotificationRead(id)
-    await refreshNotifications()
+    const nowIso = new Date().toISOString()
+    let decremented = false
+    setNotifications((prev) =>
+      prev.map((n) => {
+        if (n.id === id && !n.read_at) {
+          decremented = true
+          return { ...n, read_at: nowIso }
+        }
+        return n
+      }),
+    )
+    if (decremented) setUnreadCount((c) => Math.max(0, c - 1))
+    try {
+      await api.markNotificationRead(id)
+    } catch {
+      void refreshNotifications(true)
+    }
   }
 
   const markAllRead = async () => {
-    await api.markAllNotificationsRead()
-    await refreshNotifications()
+    const nowIso = new Date().toISOString()
+    setNotifications((prev) => prev.map((n) => (n.read_at ? n : { ...n, read_at: nowIso })))
+    setUnreadCount(0)
+    try {
+      await api.markAllNotificationsRead()
+    } catch {
+      void refreshNotifications(true)
+    }
   }
 
   return (
@@ -164,6 +205,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         refreshNotifications,
         refreshConversations,
         refreshWorkspace,
+        setConversations,
         markRead,
         markAllRead,
       }}

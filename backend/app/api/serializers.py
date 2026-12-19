@@ -1,7 +1,10 @@
-from sqlalchemy.orm import Session
+from collections import defaultdict
+
+from sqlalchemy import case, func
+from sqlalchemy.orm import Session, selectinload
 
 from app.models.security import DataProvenanceRecord, Event, Incident, SecurityDecision
-from app.models.task import Task
+from app.models.task import AgentAction, Task, TaskStep
 from app.models.user import User
 from app.schemas.auth import UserResponse
 from app.schemas.tasks import (
@@ -34,8 +37,13 @@ def serialize_user(user: User) -> UserResponse:
     )
 
 
-def serialize_task_summary(task: Task) -> TaskSummaryResponse:
-    steps = list(task.steps or [])
+def _build_task_summary_response(
+    task: Task,
+    *,
+    step_count: int,
+    completed_steps: int,
+    blocked_steps: int,
+) -> TaskSummaryResponse:
     return TaskSummaryResponse(
         id=task.id,
         conversation_id=task.conversation_id,
@@ -54,10 +62,48 @@ def serialize_task_summary(task: Task) -> TaskSummaryResponse:
         created_at=task.created_at,
         started_at=task.started_at,
         completed_at=task.completed_at,
+        step_count=step_count,
+        completed_steps=completed_steps,
+        blocked_steps=blocked_steps,
+    )
+
+
+def serialize_task_summary(task: Task) -> TaskSummaryResponse:
+    steps = list(task.steps or [])
+    return _build_task_summary_response(
+        task,
         step_count=len(steps),
         completed_steps=sum(1 for s in steps if s.status == "COMPLETED"),
         blocked_steps=sum(1 for s in steps if s.status == "BLOCKED"),
     )
+
+
+def serialize_task_summaries(db: Session, tasks: list[Task]) -> list[TaskSummaryResponse]:
+    """Serialize many task summaries using 1 grouped query instead of N lazy-loads."""
+    if not tasks:
+        return []
+    task_ids = [t.id for t in tasks]
+    rows = (
+        db.query(
+            TaskStep.task_id,
+            func.count(TaskStep.id),
+            func.coalesce(func.sum(case((TaskStep.status == "COMPLETED", 1), else_=0)), 0),
+            func.coalesce(func.sum(case((TaskStep.status == "BLOCKED", 1), else_=0)), 0),
+        )
+        .filter(TaskStep.task_id.in_(task_ids))
+        .group_by(TaskStep.task_id)
+        .all()
+    )
+    stats = {tid: (int(total), int(comp), int(blk)) for tid, total, comp, blk in rows}
+    return [
+        _build_task_summary_response(
+            t,
+            step_count=stats.get(t.id, (0, 0, 0))[0],
+            completed_steps=stats.get(t.id, (0, 0, 0))[1],
+            blocked_steps=stats.get(t.id, (0, 0, 0))[2],
+        )
+        for t in tasks
+    ]
 
 
 def serialize_incident(incident: Incident) -> IncidentResponse:
@@ -102,28 +148,22 @@ def serialize_incident(incident: Incident) -> IncidentResponse:
     )
 
 
-def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
-    summary = serialize_task_summary(task)
-    decisions = (
-        db.query(SecurityDecision)
-        .filter(SecurityDecision.task_id == task.id)
-        .order_by(SecurityDecision.created_at.asc())
-        .all()
+def _assemble_task_detail(
+    task: Task,
+    *,
+    steps: list[TaskStep],
+    actions: list[AgentAction],
+    decisions: list[SecurityDecision],
+    provenance: list[DataProvenanceRecord],
+    events: list[Event],
+    incident: Incident | None,
+) -> TaskDetailResponse:
+    summary = _build_task_summary_response(
+        task,
+        step_count=len(steps),
+        completed_steps=sum(1 for s in steps if s.status == "COMPLETED"),
+        blocked_steps=sum(1 for s in steps if s.status == "BLOCKED"),
     )
-    events = (
-        db.query(Event)
-        .filter(Event.task_id == task.id)
-        .order_by(Event.created_at.asc(), Event.id.asc())
-        .all()
-    )
-    provenance = (
-        db.query(DataProvenanceRecord)
-        .filter(DataProvenanceRecord.task_id == task.id)
-        .order_by(DataProvenanceRecord.created_at.asc())
-        .all()
-    )
-    incident = db.query(Incident).filter(Incident.task_id == task.id).first()
-
     return TaskDetailResponse(
         **summary.model_dump(),
         task_scope=task.task_scope or {},
@@ -147,7 +187,7 @@ def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
                 started_at=s.started_at,
                 completed_at=s.completed_at,
             )
-            for s in sorted(task.steps, key=lambda item: item.step_order)
+            for s in sorted(steps, key=lambda item: item.step_order)
         ],
         actions=[
             AgentActionResponse(
@@ -166,7 +206,7 @@ def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
                 result_summary=a.result_summary,
                 created_at=a.created_at,
             )
-            for a in sorted(task.actions, key=lambda item: item.created_at)
+            for a in sorted(actions, key=lambda item: item.created_at)
         ],
         decisions=[
             SecurityDecisionResponse(
@@ -222,3 +262,81 @@ def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
         ],
         incident=serialize_incident(incident) if incident else None,
     )
+
+
+def serialize_task_details_batch(db: Session, tasks: list[Task]) -> dict[str, TaskDetailResponse]:
+    """Batch-serialize many TaskDetailResponses in constant query count (no N+1)."""
+    if not tasks:
+        return {}
+    task_ids = [t.id for t in tasks]
+
+    steps_by_task: dict[str, list[TaskStep]] = defaultdict(list)
+    for s in (
+        db.query(TaskStep)
+        .filter(TaskStep.task_id.in_(task_ids))
+        .order_by(TaskStep.step_order.asc())
+        .all()
+    ):
+        steps_by_task[s.task_id].append(s)
+
+    actions_by_task: dict[str, list[AgentAction]] = defaultdict(list)
+    for a in (
+        db.query(AgentAction)
+        .filter(AgentAction.task_id.in_(task_ids))
+        .order_by(AgentAction.created_at.asc())
+        .all()
+    ):
+        actions_by_task[a.task_id].append(a)
+
+    decisions_by_task: dict[str, list[SecurityDecision]] = defaultdict(list)
+    for d in (
+        db.query(SecurityDecision)
+        .filter(SecurityDecision.task_id.in_(task_ids))
+        .order_by(SecurityDecision.created_at.asc())
+        .all()
+    ):
+        decisions_by_task[d.task_id].append(d)
+
+    events_by_task: dict[str, list[Event]] = defaultdict(list)
+    for e in (
+        db.query(Event)
+        .filter(Event.task_id.in_(task_ids))
+        .order_by(Event.created_at.asc(), Event.id.asc())
+        .all()
+    ):
+        events_by_task[e.task_id].append(e)
+
+    prov_by_task: dict[str, list[DataProvenanceRecord]] = defaultdict(list)
+    for p in (
+        db.query(DataProvenanceRecord)
+        .filter(DataProvenanceRecord.task_id.in_(task_ids))
+        .order_by(DataProvenanceRecord.created_at.asc())
+        .all()
+    ):
+        prov_by_task[p.task_id].append(p)
+
+    incident_by_task: dict[str, Incident] = {}
+    for inc in (
+        db.query(Incident)
+        .options(selectinload(Incident.nodes), selectinload(Incident.edges))
+        .filter(Incident.task_id.in_(task_ids))
+        .all()
+    ):
+        incident_by_task.setdefault(inc.task_id, inc)
+
+    return {
+        t.id: _assemble_task_detail(
+            t,
+            steps=steps_by_task[t.id],
+            actions=actions_by_task[t.id],
+            decisions=decisions_by_task[t.id],
+            provenance=prov_by_task[t.id],
+            events=events_by_task[t.id],
+            incident=incident_by_task.get(t.id),
+        )
+        for t in tasks
+    }
+
+
+def serialize_task_detail(db: Session, task: Task) -> TaskDetailResponse:
+    return serialize_task_details_batch(db, [task])[task.id]

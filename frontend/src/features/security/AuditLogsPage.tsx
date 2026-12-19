@@ -1,31 +1,37 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Download, ScrollText, Search } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, getCachedData } from '@/lib/api'
 import type { AuditLog } from '@/types'
 import { Button, Card, CardHeader, EmptyState, StatusPill } from '@/components/ui/primitives'
 import { formatDateTime } from '@/lib/utils'
 
 export function AuditLogsPage() {
-  const [logs, setLogs] = useState<AuditLog[]>([])
+  const [logs, setLogs] = useState<AuditLog[]>(() => getCachedData<AuditLog[]>('/audit') ?? [])
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [decisionFilter, setDecisionFilter] = useState('')
   const [eventTypeFilter, setEventTypeFilter] = useState('')
   const [selected, setSelected] = useState<AuditLog | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => !getCachedData<AuditLog[]>('/audit'))
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 250)
+    return () => window.clearTimeout(timer)
+  }, [search])
 
   const load = useCallback(async () => {
     try {
       const data = await api.listAuditLogs({
         decision: decisionFilter || undefined,
         event_type: eventTypeFilter || undefined,
-        search: search || undefined,
+        search: debouncedSearch || undefined,
       })
       setLogs(data)
     } finally {
       setLoading(false)
     }
-  }, [decisionFilter, eventTypeFilter, search])
+  }, [decisionFilter, eventTypeFilter, debouncedSearch])
 
   useEffect(() => {
     void load()

@@ -7,6 +7,7 @@ from typing import Any, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -180,9 +181,13 @@ def _assert_sensitivity_within_role(db: Session, user: User, sensitivity: str) -
         )
 
 
-def _serialize_kb(db: Session, kb: KnowledgeBase, user_relation: str) -> KBResponse:
-    docs = db.query(KBDocument).filter(KBDocument.kb_id == kb.id, KBDocument.archived.is_(False)).all()
-    total_tokens = sum(int(d.tokens or 0) for d in docs)
+def _build_kb_response(
+    kb: KnowledgeBase,
+    user_relation: str,
+    *,
+    document_count: int,
+    total_tokens: int,
+) -> KBResponse:
     return KBResponse(
         id=kb.id,
         name=kb.name,
@@ -198,7 +203,7 @@ def _serialize_kb(db: Session, kb: KnowledgeBase, user_relation: str) -> KBRespo
         summary_index_setting=dict(kb.summary_index_setting_json or {}),
         default_sensitivity=kb.default_sensitivity,
         is_active=kb.is_active,
-        document_count=len(docs),
+        document_count=document_count,
         total_tokens=total_tokens,
         user_relation=user_relation,
         created_at=kb.created_at.isoformat(),
@@ -206,15 +211,33 @@ def _serialize_kb(db: Session, kb: KnowledgeBase, user_relation: str) -> KBRespo
     )
 
 
-def _serialize_doc(db: Session, kb: KnowledgeBase, doc: KBDocument) -> KBDocumentResponse:
-    reg = db.get(ResourceRegistry, doc.resource_registry_id) if doc.resource_registry_id else None
+def _serialize_kb(db: Session, kb: KnowledgeBase, user_relation: str) -> KBResponse:
+    doc_count, total_tokens = (
+        db.query(func.count(KBDocument.id), func.coalesce(func.sum(KBDocument.tokens), 0))
+        .filter(KBDocument.kb_id == kb.id, KBDocument.archived.is_(False))
+        .one()
+    )
+    return _build_kb_response(
+        kb,
+        user_relation,
+        document_count=int(doc_count or 0),
+        total_tokens=int(total_tokens or 0),
+    )
+
+
+def _format_doc(
+    kb: KnowledgeBase,
+    doc: KBDocument,
+    *,
+    reg: Optional[ResourceRegistry],
+    segment_count: int,
+) -> KBDocumentResponse:
     meta = dict(doc.doc_metadata_json or {})
     sensitivity = (
         reg.sensitivity
         if reg is not None
         else str(meta.get("sensitivity") or kb.default_sensitivity or "internal")
     )
-    seg_count = db.query(KBDocumentSegment).filter(KBDocumentSegment.document_id == doc.id).count()
     return KBDocumentResponse(
         id=doc.id,
         kb_id=doc.kb_id,
@@ -237,25 +260,30 @@ def _serialize_doc(db: Session, kb: KnowledgeBase, doc: KBDocument) -> KBDocumen
         is_injection_suspect=bool(meta.get("is_injection_suspect")),
         external_untrusted_source=bool(reg.external_untrusted_source) if reg is not None else False,
         web_view_link=reg.web_view_link if reg is not None else None,
-        segment_count=seg_count,
+        segment_count=segment_count,
         created_by=doc.created_by,
         created_at=doc.created_at.isoformat(),
         updated_at=doc.updated_at.isoformat(),
     )
 
 
-def _serialize_segment(db: Session, seg: KBDocumentSegment) -> KBSegmentResponse:
-    summary_row = (
-        db.query(KBSegmentSummary)
-        .filter(KBSegmentSummary.segment_id == seg.id, KBSegmentSummary.enabled.is_(True))
-        .first()
+def _serialize_doc(db: Session, kb: KnowledgeBase, doc: KBDocument) -> KBDocumentResponse:
+    reg = db.get(ResourceRegistry, doc.resource_registry_id) if doc.resource_registry_id else None
+    seg_count = (
+        db.query(func.count(KBDocumentSegment.id))
+        .filter(KBDocumentSegment.document_id == doc.id)
+        .scalar()
+        or 0
     )
-    children = (
-        db.query(KBChildChunk)
-        .filter(KBChildChunk.segment_id == seg.id)
-        .order_by(KBChildChunk.position.asc())
-        .all()
-    )
+    return _format_doc(kb, doc, reg=reg, segment_count=int(seg_count))
+
+
+def _format_segment(
+    seg: KBDocumentSegment,
+    *,
+    summary_content: Optional[str],
+    children: list[KBChildChunk],
+) -> KBSegmentResponse:
     return KBSegmentResponse(
         id=seg.id,
         kb_id=seg.kb_id,
@@ -271,7 +299,7 @@ def _serialize_segment(db: Session, seg: KBDocumentSegment) -> KBSegmentResponse
         enabled=seg.enabled,
         status=seg.status,
         security_flags=dict(seg.security_flags_json or {}),
-        summary=summary_row.summary_content if summary_row is not None else None,
+        summary=summary_content,
         child_chunks=[
             KBChildChunkResponse(
                 id=c.id,
@@ -289,6 +317,25 @@ def _serialize_segment(db: Session, seg: KBDocumentSegment) -> KBSegmentResponse
         ],
         created_at=seg.created_at.isoformat(),
         updated_at=seg.updated_at.isoformat(),
+    )
+
+
+def _serialize_segment(db: Session, seg: KBDocumentSegment) -> KBSegmentResponse:
+    summary_row = (
+        db.query(KBSegmentSummary)
+        .filter(KBSegmentSummary.segment_id == seg.id, KBSegmentSummary.enabled.is_(True))
+        .first()
+    )
+    children = (
+        db.query(KBChildChunk)
+        .filter(KBChildChunk.segment_id == seg.id)
+        .order_by(KBChildChunk.position.asc())
+        .all()
+    )
+    return _format_segment(
+        seg,
+        summary_content=summary_row.summary_content if summary_row is not None else None,
+        children=children,
     )
 
 
@@ -422,24 +469,48 @@ def list_knowledge_bases(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from app.security.rebac import list_accessible_resources
+
     query = db.query(KnowledgeBase).filter(KnowledgeBase.is_active.is_(True))
     if q and q.strip():
         needle = f"%{q.strip()}%"
         query = query.filter(KnowledgeBase.name.ilike(needle) | KnowledgeBase.description.ilike(needle))
     bases = query.order_by(KnowledgeBase.created_at.desc()).all()
+    if not bases:
+        return []
 
-    out: list[KBResponse] = []
-    for kb in bases:
-        access = resolve_access(
-            db,
-            user=current_user,
-            required_relation="viewer",
-            object_type="knowledge_base",
-            object_id=kb.id,
+    accessible = list_accessible_resources(db, current_user)
+    kb_access_map = {
+        r["external_id"]: r
+        for r in accessible
+        if r.get("resource_type") == "knowledge_base" and not r.get("blocked_by_rbac_ceiling")
+    }
+    visible_bases = [kb for kb in bases if kb.id in kb_access_map]
+    if not visible_bases:
+        return []
+
+    kb_ids = [kb.id for kb in visible_bases]
+    stats_rows = (
+        db.query(
+            KBDocument.kb_id,
+            func.count(KBDocument.id),
+            func.coalesce(func.sum(KBDocument.tokens), 0),
         )
-        if access.allowed and _has_sensitivity_clearance(db, current_user, _kb_sensitivity(db, kb)):
-            out.append(_serialize_kb(db, kb, access.matched_relation or "viewer"))
-    return out
+        .filter(KBDocument.kb_id.in_(kb_ids), KBDocument.archived.is_(False))
+        .group_by(KBDocument.kb_id)
+        .all()
+    )
+    stats = {kid: (int(cnt or 0), int(toks or 0)) for kid, cnt, toks in stats_rows}
+
+    return [
+        _build_kb_response(
+            kb,
+            kb_access_map[kb.id].get("relation") or "viewer",
+            document_count=stats.get(kb.id, (0, 0))[0],
+            total_tokens=stats.get(kb.id, (0, 0))[1],
+        )
+        for kb in visible_bases
+    ]
 
 
 @router.post("/bases", response_model=KBResponse, status_code=status.HTTP_201_CREATED)
@@ -673,24 +744,61 @@ def list_kb_documents(
     if not include_archived:
         query = query.filter(KBDocument.archived.is_(False))
     docs = query.order_by(KBDocument.position.asc(), KBDocument.created_at.desc()).all()
+    if not docs:
+        return []
 
-    visible: list[KBDocumentResponse] = []
+    from app.security.rebac import list_accessible_resources
+
+    profile = get_role_profile(db, current_user.role)
+    role_max_rank = SENSITIVITY_RANK.get(profile.max_sensitivity, 0)
+
+    reg_ids = list({d.resource_registry_id for d in docs if d.resource_registry_id})
+    regs_by_id = (
+        {r.id: r for r in db.query(ResourceRegistry).filter(ResourceRegistry.id.in_(reg_ids)).all()}
+        if reg_ids
+        else {}
+    )
+    allowed_doc_ext_ids = {
+        r["external_id"]
+        for r in list_accessible_resources(db, current_user)
+        if r.get("resource_type") == "kb_document"
+    }
+
+    visible_docs: list[KBDocument] = []
     for doc in docs:
-        doc_sens = _doc_sensitivity(db, kb, doc)
-        if not _has_sensitivity_clearance(db, current_user, doc_sens):
+        reg = regs_by_id.get(doc.resource_registry_id) if doc.resource_registry_id else None
+        doc_sens = (
+            reg.sensitivity
+            if reg is not None
+            else str((doc.doc_metadata_json or {}).get("sensitivity") or kb.default_sensitivity or "internal")
+        )
+        if SENSITIVITY_RANK.get(doc_sens, 4) > role_max_rank:
             continue
-        if doc.resource_registry_id:
-            acc = resolve_access(
-                db,
-                user=current_user,
-                required_relation="viewer",
-                object_type="kb_document",
-                object_id=doc.id,
-            )
-            if not acc.allowed:
-                continue
-        visible.append(_serialize_doc(db, kb, doc))
-    return visible
+        if doc.resource_registry_id and doc.id not in allowed_doc_ext_ids:
+            continue
+        visible_docs.append(doc)
+
+    if not visible_docs:
+        return []
+    doc_ids = [d.id for d in visible_docs]
+    seg_counts = {
+        did: int(cnt or 0)
+        for did, cnt in (
+            db.query(KBDocumentSegment.document_id, func.count(KBDocumentSegment.id))
+            .filter(KBDocumentSegment.document_id.in_(doc_ids))
+            .group_by(KBDocumentSegment.document_id)
+            .all()
+        )
+    }
+    return [
+        _format_doc(
+            kb,
+            doc,
+            reg=regs_by_id.get(doc.resource_registry_id) if doc.resource_registry_id else None,
+            segment_count=seg_counts.get(doc.id, 0),
+        )
+        for doc in visible_docs
+    ]
 
 
 @router.post("/bases/{kb_id}/documents", response_model=list[KBDocumentResponse], status_code=status.HTTP_201_CREATED)
@@ -1089,7 +1197,36 @@ def list_document_segments(
         needle = f"%{q.strip()}%"
         query = query.filter(KBDocumentSegment.content.ilike(needle))
     segs = query.order_by(KBDocumentSegment.position.asc()).all()
-    return [_serialize_segment(db, s) for s in segs]
+    if not segs:
+        return []
+    from collections import defaultdict
+
+    seg_ids = [s.id for s in segs]
+    summaries_by_seg: dict[str, str] = {}
+    for srow in (
+        db.query(KBSegmentSummary)
+        .filter(KBSegmentSummary.segment_id.in_(seg_ids), KBSegmentSummary.enabled.is_(True))
+        .all()
+    ):
+        summaries_by_seg.setdefault(srow.segment_id, srow.summary_content)
+
+    children_by_seg: dict[str, list[KBChildChunk]] = defaultdict(list)
+    for child in (
+        db.query(KBChildChunk)
+        .filter(KBChildChunk.segment_id.in_(seg_ids))
+        .order_by(KBChildChunk.position.asc())
+        .all()
+    ):
+        children_by_seg[child.segment_id].append(child)
+
+    return [
+        _format_segment(
+            s,
+            summary_content=summaries_by_seg.get(s.id),
+            children=children_by_seg[s.id],
+        )
+        for s in segs
+    ]
 
 
 @router.post("/bases/{kb_id}/documents/{doc_id}/segments", response_model=KBSegmentResponse, status_code=status.HTTP_201_CREATED)

@@ -7,7 +7,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.models.user import User
 
 
@@ -91,3 +91,29 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
             detail="Authenticated user no longer exists",
         )
     return user
+
+
+def authenticate_sse_user(request: Request) -> User:
+    """Authenticate an SSE request using a short-lived DB session closed before streaming begins."""
+    token = extract_token_from_request(request)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+        )
+    payload = decode_access_token(token)
+    user_id = payload.get("sub")
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Malformed authentication token",
+        )
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authenticated user no longer exists",
+            )
+        db.expunge(user)
+        return user

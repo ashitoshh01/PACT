@@ -50,9 +50,14 @@ def _sensitivity_rank(level: Optional[str]) -> int:
     return SENSITIVITY_RANK.get((level or "").strip().lower(), CONSERVATIVE_FALLBACK_RANK)
 
 
-def _serialize_share_request(db: Session, req: AccessShareRequest) -> dict[str, Any]:
-    res = db.get(ResourceRegistry, req.resource_id)
-    grantor = db.get(User, req.granted_by_user_id)
+def _format_share_request(
+    req: AccessShareRequest,
+    *,
+    resources_by_id: dict[str, ResourceRegistry],
+    users_by_id: dict[str, User],
+) -> dict[str, Any]:
+    res = resources_by_id.get(req.resource_id)
+    grantor = users_by_id.get(req.granted_by_user_id)
     res_sens = (
         res.sensitivity
         if res is not None and res.sensitivity in SENSITIVITY_RANK
@@ -78,13 +83,43 @@ def _serialize_share_request(db: Session, req: AccessShareRequest) -> dict[str, 
     }
 
 
+def _serialize_share_request(db: Session, req: AccessShareRequest) -> dict[str, Any]:
+    res = db.get(ResourceRegistry, req.resource_id)
+    grantor = db.get(User, req.granted_by_user_id)
+    return _format_share_request(
+        req,
+        resources_by_id={req.resource_id: res} if res is not None else {},
+        users_by_id={req.granted_by_user_id: grantor} if grantor is not None else {},
+    )
+
+
+def _serialize_share_requests_batch(db: Session, reqs: list[AccessShareRequest]) -> list[dict[str, Any]]:
+    if not reqs:
+        return []
+    res_ids = list({r.resource_id for r in reqs if r.resource_id})
+    user_ids = list({r.granted_by_user_id for r in reqs if r.granted_by_user_id})
+    resources_by_id = (
+        {r.id: r for r in db.query(ResourceRegistry).filter(ResourceRegistry.id.in_(res_ids)).all()}
+        if res_ids
+        else {}
+    )
+    users_by_id = (
+        {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
+        if user_ids
+        else {}
+    )
+    return [_format_share_request(r, resources_by_id=resources_by_id, users_by_id=users_by_id) for r in reqs]
+
+
 @router.get("/overview")
 def get_access_overview(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    sync_pending_requests_for_user(db, current_user)
-    db.commit()
+    from collections import defaultdict
+
+    if sync_pending_requests_for_user(db, current_user):
+        db.commit()
 
     profile = get_role_profile(db, current_user.role)
     accessible = list_accessible_resources(db, current_user)
@@ -110,30 +145,49 @@ def get_access_overview(
     )
     member_links = db.query(TeamMembership).filter(TeamMembership.user_id == current_user.id).all()
     seen_team_ids = {t.id for t in my_teams}
-    for link in member_links:
-        if link.team_id not in seen_team_ids:
-            t = db.get(Team, link.team_id)
-            if t:
-                my_teams.append(t)
-                seen_team_ids.add(t.id)
+    missing_team_ids = [link.team_id for link in member_links if link.team_id not in seen_team_ids]
+    if missing_team_ids:
+        for t in db.query(Team).filter(Team.id.in_(missing_team_ids)).all():
+            my_teams.append(t)
+            seen_team_ids.add(t.id)
 
     teams_out = []
-    for t in my_teams:
-        members = db.query(TeamMembership).filter(TeamMembership.team_id == t.id).all()
-        member_details = []
-        for m in members:
-            u = db.get(User, m.user_id)
-            if u:
-                member_details.append({"user_id": u.id, "email": u.email, "display_name": u.display_name, "team_role": m.team_role})
-        teams_out.append(
-            {
-                "id": t.id,
-                "name": t.name,
-                "department": t.department,
-                "manager_user_id": t.manager_user_id,
-                "members": member_details,
-            }
+    if my_teams:
+        team_ids = [t.id for t in my_teams]
+        all_memberships = db.query(TeamMembership).filter(TeamMembership.team_id.in_(team_ids)).all()
+        member_user_ids = list({m.user_id for m in all_memberships})
+        users_by_id = (
+            {u.id: u for u in db.query(User).filter(User.id.in_(member_user_ids)).all()}
+            if member_user_ids
+            else {}
         )
+        members_by_team: dict[str, list[TeamMembership]] = defaultdict(list)
+        for m in all_memberships:
+            members_by_team[m.team_id].append(m)
+        for t in my_teams:
+            member_details = [
+                {
+                    "user_id": u.id,
+                    "email": u.email,
+                    "display_name": u.display_name,
+                    "team_role": m.team_role,
+                }
+                for m in members_by_team[t.id]
+                if (u := users_by_id.get(m.user_id)) is not None
+            ]
+            teams_out.append(
+                {
+                    "id": t.id,
+                    "name": t.name,
+                    "department": t.department,
+                    "manager_user_id": t.manager_user_id,
+                    "members": member_details,
+                }
+            )
+
+    all_share_reqs = incoming_rows + outgoing_rows
+    serialized_shares = _serialize_share_requests_batch(db, all_share_reqs)
+    split_idx = len(incoming_rows)
 
     return {
         "role_profile": {
@@ -145,8 +199,8 @@ def get_access_overview(
             "allowed_tools": list(profile.allowed_tools),
         },
         "resources": accessible,
-        "incoming_requests": [_serialize_share_request(db, r) for r in incoming_rows],
-        "outgoing_requests": [_serialize_share_request(db, r) for r in outgoing_rows],
+        "incoming_requests": serialized_shares[:split_idx],
+        "outgoing_requests": serialized_shares[split_idx:],
         "pending_incoming_count": sum(1 for r in incoming_rows if r.status == "PENDING"),
         "teams": teams_out,
     }
@@ -462,15 +516,15 @@ def list_incoming_requests(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    sync_pending_requests_for_user(db, current_user)
-    db.commit()
+    if sync_pending_requests_for_user(db, current_user):
+        db.commit()
     rows = (
         db.query(AccessShareRequest)
         .filter(AccessShareRequest.target_email == current_user.email.strip().lower())
         .order_by(AccessShareRequest.created_at.desc())
         .all()
     )
-    return [_serialize_share_request(db, r) for r in rows]
+    return _serialize_share_requests_batch(db, rows)
 
 
 @router.post("/requests/{request_id}/respond")

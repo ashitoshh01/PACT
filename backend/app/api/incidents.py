@@ -4,7 +4,8 @@ import json
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy.orm import Session
+from sqlalchemy import func
+from sqlalchemy.orm import Session, selectinload
 
 from app.agent.llm_provider import FallbackLLMRouter, check_llm_status
 from app.api.serializers import serialize_incident
@@ -71,7 +72,11 @@ def list_incidents(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Incident).filter(Incident.user_id == current_user.id)
+    query = (
+        db.query(Incident)
+        .options(selectinload(Incident.nodes), selectinload(Incident.edges))
+        .filter(Incident.user_id == current_user.id)
+    )
     if status_filter:
         query = query.filter(Incident.status == status_filter)
     if severity:
@@ -86,7 +91,12 @@ def get_incident_detail(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    incident = db.get(Incident, incident_id)
+    incident = (
+        db.query(Incident)
+        .options(selectinload(Incident.nodes), selectinload(Incident.edges))
+        .filter(Incident.id == incident_id)
+        .first()
+    )
     if incident is None or incident.user_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident not found")
 
@@ -274,31 +284,65 @@ async def workspace_data_overview(
         if r.get("resource_type") == "knowledge_base" and not r.get("blocked_by_rbac_ceiling")
     ]
     if current_user.role == "security_admin":
-        kb_docs = db.query(KBDocument).filter(KBDocument.archived.is_(False)).all()
-        kb_queries = db.query(KBRetrievalQuery).all()
+        kb_docs = (
+            db.query(KBDocument.doc_metadata_json)
+            .filter(KBDocument.archived.is_(False))
+            .all()
+        )
+        total_kb_queries, blocked_retrieval_count = (
+            db.query(
+                func.count(KBRetrievalQuery.id),
+                func.coalesce(func.sum(KBRetrievalQuery.filtered_out_security_count), 0),
+            )
+            .one()
+        )
         escalations_q = db.query(AuditLog).filter(AuditLog.event_type == "KNOWLEDGE_SECURITY_ESCALATION")
+        escalations_count = (
+            db.query(func.count(AuditLog.id))
+            .filter(AuditLog.event_type == "KNOWLEDGE_SECURITY_ESCALATION")
+            .scalar()
+            or 0
+        )
     else:
         kb_docs = (
-            db.query(KBDocument)
+            db.query(KBDocument.doc_metadata_json)
             .filter(KBDocument.kb_id.in_(accessible_kb_ids), KBDocument.archived.is_(False))
             .all()
             if accessible_kb_ids
             else []
         )
-        kb_queries = (
-            db.query(KBRetrievalQuery).filter(KBRetrievalQuery.kb_id.in_(accessible_kb_ids)).all()
-            if accessible_kb_ids
-            else []
-        )
+        if accessible_kb_ids:
+            total_kb_queries, blocked_retrieval_count = (
+                db.query(
+                    func.count(KBRetrievalQuery.id),
+                    func.coalesce(func.sum(KBRetrievalQuery.filtered_out_security_count), 0),
+                )
+                .filter(KBRetrievalQuery.kb_id.in_(accessible_kb_ids))
+                .one()
+            )
+        else:
+            total_kb_queries, blocked_retrieval_count = 0, 0
         escalations_q = db.query(AuditLog).filter(
             AuditLog.event_type == "KNOWLEDGE_SECURITY_ESCALATION",
             AuditLog.user_id == current_user.id,
         )
-    escalation_rows = escalations_q.order_by(AuditLog.created_at.desc()).limit(10).all()
-    injection_flagged_docs = sum(
-        1 for d in kb_docs if bool((d.doc_metadata_json or {}).get("is_injection_suspect"))
+        escalations_count = (
+            db.query(func.count(AuditLog.id))
+            .filter(
+                AuditLog.event_type == "KNOWLEDGE_SECURITY_ESCALATION",
+                AuditLog.user_id == current_user.id,
+            )
+            .scalar()
+            or 0
+        )
+    escalation_rows = (
+        escalations_q.order_by(AuditLog.created_at.desc()).limit(10).all()
+        if escalations_count > 0
+        else []
     )
-    blocked_retrieval_count = sum(int(q.filtered_out_security_count or 0) for q in kb_queries)
+    injection_flagged_docs = sum(
+        1 for (meta,) in kb_docs if bool((meta or {}).get("is_injection_suspect"))
+    )
 
     return {
         "llm_status": llm_status,
@@ -311,9 +355,9 @@ async def workspace_data_overview(
         "rag_security_telemetry": {
             "total_kb_documents": len(kb_docs),
             "injection_flagged_docs": injection_flagged_docs,
-            "total_kb_queries": len(kb_queries),
-            "blocked_retrieval_count": blocked_retrieval_count,
-            "escalations_count": escalations_q.count(),
+            "total_kb_queries": int(total_kb_queries or 0),
+            "blocked_retrieval_count": int(blocked_retrieval_count or 0),
+            "escalations_count": int(escalations_count),
             "recent_escalations": [
                 {
                     "id": e.id,
@@ -343,7 +387,7 @@ async def workspace_data_overview(
 async def test_llm_router(current_user: User = Depends(get_current_user)):
     """Check live LLM status and run a lightweight router availability check."""
     _ = current_user
-    status_info = await check_llm_status()
+    status_info = await check_llm_status(force_refresh=True)
     router_inst = FallbackLLMRouter()
     providers = [p.provider_name for p in router_inst._ordered_providers()]
     return {

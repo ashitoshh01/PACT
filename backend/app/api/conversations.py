@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.agent.orchestrator import schedule_task_execution
-from app.api.serializers import serialize_task_detail
+from app.api.serializers import serialize_task_detail, serialize_task_details_batch
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.common import utcnow
@@ -58,6 +59,18 @@ def list_conversations(
     if not include_archived:
         q = q.filter(Conversation.is_archived.is_(False))
     rows = q.order_by(Conversation.pinned.desc(), Conversation.updated_at.desc()).limit(100).all()
+    conv_ids = [c.id for c in rows]
+    counts: dict[str, int] = {}
+    if conv_ids:
+        counts = {
+            cid: int(cnt)
+            for cid, cnt in (
+                db.query(Message.conversation_id, func.count(Message.id))
+                .filter(Message.conversation_id.in_(conv_ids))
+                .group_by(Message.conversation_id)
+                .all()
+            )
+        }
     return [
         ConversationSummaryResponse(
             id=c.id,
@@ -66,7 +79,7 @@ def list_conversations(
             is_archived=c.is_archived,
             created_at=c.created_at,
             updated_at=c.updated_at,
-            message_count=len(c.messages or []),
+            message_count=counts.get(c.id, 0),
         )
         for c in rows
     ]
@@ -109,6 +122,15 @@ def get_conversation(
         .order_by(Message.created_at.asc())
         .all()
     )
+    task_ids = list({m.task_id for m in msgs if m.task_id})
+    task_details_map = {}
+    if task_ids:
+        task_objs = (
+            db.query(Task)
+            .filter(Task.id.in_(task_ids), Task.user_id == current_user.id)
+            .all()
+        )
+        task_details_map = serialize_task_details_batch(db, task_objs)
     return ConversationDetailResponse(
         id=conv.id,
         title=conv.title,
@@ -117,7 +139,19 @@ def get_conversation(
         created_at=conv.created_at,
         updated_at=conv.updated_at,
         message_count=len(msgs),
-        messages=[_serialize_message(db, m) for m in msgs],
+        messages=[
+            ChatMessageResponse(
+                id=m.id,
+                conversation_id=m.conversation_id,
+                role=m.role,
+                content=m.content,
+                task_id=m.task_id,
+                artifacts_json=m.artifacts_json or {},
+                task=task_details_map.get(m.task_id) if m.task_id else None,
+                created_at=m.created_at,
+            )
+            for m in msgs
+        ],
     )
 
 
@@ -138,6 +172,7 @@ def update_conversation(
     conv.updated_at = utcnow()
     db.commit()
     db.refresh(conv)
+    msg_count = db.query(func.count(Message.id)).filter(Message.conversation_id == conv.id).scalar() or 0
     return ConversationSummaryResponse(
         id=conv.id,
         title=conv.title,
@@ -145,7 +180,7 @@ def update_conversation(
         is_archived=conv.is_archived,
         created_at=conv.created_at,
         updated_at=conv.updated_at,
-        message_count=len(conv.messages or []),
+        message_count=int(msg_count),
     )
 
 
@@ -172,7 +207,7 @@ async def send_chat_message(
     prompt = payload.content.strip()
 
     # Auto-title new conversations from the first user prompt
-    if conv.title == "New Agent Chat" or not conv.messages:
+    if conv.title == "New Agent Chat" or db.query(Message.id).filter(Message.conversation_id == conv.id).first() is None:
         conv.title = prompt[:72] + ("..." if len(prompt) > 72 else "")
     conv.updated_at = utcnow()
 

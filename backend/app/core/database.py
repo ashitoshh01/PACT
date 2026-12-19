@@ -11,13 +11,34 @@ class Base(DeclarativeBase):
 
 
 def _make_engine(database_url: str):
-    connect_args = {}
-    if database_url.startswith("sqlite"):
+    is_sqlite = database_url.startswith("sqlite")
+    connect_args: dict = {}
+    engine_kwargs: dict = {}
+    if is_sqlite:
         connect_args["check_same_thread"] = False
+    else:
+        connect_args.update(
+            {
+                "connect_timeout": 10,
+                "keepalives": 1,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 3,
+            }
+        )
+        engine_kwargs.update(
+            {
+                "pool_size": 15,
+                "max_overflow": 25,
+                "pool_timeout": 30,
+                "pool_recycle": 180,
+                "pool_pre_ping": False,
+            }
+        )
     return create_engine(
         database_url,
         connect_args=connect_args,
-        pool_pre_ping=not database_url.startswith("sqlite"),
+        **engine_kwargs,
     )
 
 

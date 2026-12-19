@@ -61,10 +61,15 @@ vi.mock('@/contexts/AuthContext', () => ({
     markAllRead: vi.fn(),
     refreshConversations: vi.fn(),
     refreshWorkspace: vi.fn(),
+    setConversations: vi.fn(),
   }),
 }))
 
 vi.mock('@/lib/api', () => ({
+  getCachedData: vi.fn().mockReturnValue(undefined),
+  setCachedData: vi.fn(),
+  invalidateApiCache: vi.fn(),
+  clearApiCache: vi.fn(),
   api: {
     listRoles: vi.fn().mockResolvedValue([
       {

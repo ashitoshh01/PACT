@@ -29,7 +29,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
-import { api, subscribeSSE } from '@/lib/api'
+import { api, getCachedData, invalidateApiCache, subscribeSSE } from '@/lib/api'
 import { AttackChainGraph } from '@/components/AttackChainGraph'
 import { Button, SensitivityBadge, StatusPill } from '@/components/ui/primitives'
 import { formatDateTime } from '@/lib/utils'
@@ -56,7 +56,9 @@ export function ChatWorkspacePage() {
   const navigate = useNavigate()
   const { user, refreshConversations, lastWorkspaceEvent } = useAuth()
 
-  const [conversation, setConversation] = useState<ConversationDetail | null>(null)
+  const [conversation, setConversation] = useState<ConversationDetail | null>(() =>
+    conversationId ? getCachedData<ConversationDetail>(`/conversations/${conversationId}`) ?? null : null,
+  )
   const [prompt, setPrompt] = useState('')
   const [priority, setPriority] = useState<'normal' | 'high'>('normal')
   const [sending, setSending] = useState(false)
@@ -64,7 +66,9 @@ export function ChatWorkspacePage() {
   const [error, setError] = useState<string | null>(null)
   const [inspectTask, setInspectTask] = useState<TaskDetail | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
-  const [availableKBs, setAvailableKBs] = useState<KnowledgeBase[]>([])
+  const [availableKBs, setAvailableKBs] = useState<KnowledgeBase[]>(
+    () => getCachedData<KnowledgeBase[]>('/knowledge/bases') ?? [],
+  )
   const [selectedKbIds, setSelectedKbIds] = useState<string[]>([])
   const [isListening, setIsListening] = useState(false)
   const [voiceAutoSpeak, setVoiceAutoSpeak] = useState(false)
@@ -74,6 +78,9 @@ export function ChatWorkspacePage() {
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const basePromptBeforeListenRef = useRef('')
   const lastSpokenMsgIdRef = useRef<string | null>(null)
+  const activeConvIdRef = useRef<string | undefined>(conversationId)
+  const convRefreshTimerRef = useRef<number | null>(null)
+  activeConvIdRef.current = conversationId
 
   useEffect(() => {
     if (typeof api.listKnowledgeBases === 'function') {
@@ -85,17 +92,50 @@ export function ChatWorkspacePage() {
   }, [])
 
   const loadConversation = useCallback(async (id: string) => {
-    setLoadingConv(true)
+    const cached = getCachedData<ConversationDetail>(`/conversations/${id}`)
+    if (cached) {
+      setConversation(cached)
+      setLoadingConv(false)
+    } else {
+      setConversation(null)
+      setLoadingConv(true)
+    }
     try {
       const detail = await api.getConversation(id)
+      if (activeConvIdRef.current !== id) return
       setConversation(detail)
       setError(null)
     } catch (err) {
+      if (activeConvIdRef.current !== id) return
       setError(err instanceof Error ? err.message : 'Unable to load conversation')
     } finally {
-      setLoadingConv(false)
+      if (activeConvIdRef.current === id) setLoadingConv(false)
     }
   }, [])
+
+  const scheduleConversationRefresh = useCallback(
+    (id: string) => {
+      if (convRefreshTimerRef.current !== null) {
+        window.clearTimeout(convRefreshTimerRef.current)
+      }
+      convRefreshTimerRef.current = window.setTimeout(() => {
+        convRefreshTimerRef.current = null
+        invalidateApiCache([`/conversations/${id}`])
+        void api
+          .getConversation(id)
+          .then((updated) => {
+            if (activeConvIdRef.current !== id) return
+            setConversation(updated)
+            setInspectTask((curr) => {
+              if (!curr) return curr
+              return updated.messages.find((m) => m.task_id === curr.id)?.task ?? curr
+            })
+          })
+          .catch(() => {})
+      }, 220)
+    },
+    [],
+  )
 
   useEffect(() => {
     stopSpeaking()
@@ -117,23 +157,26 @@ export function ChatWorkspacePage() {
     return () => {
       stopSpeaking()
       recognitionRef.current?.abort()
+      if (convRefreshTimerRef.current !== null) {
+        window.clearTimeout(convRefreshTimerRef.current)
+        convRefreshTimerRef.current = null
+      }
     }
   }, [])
 
-  // Refresh active conversation whenever a task workspace SSE event arrives
+  // Refresh active conversation whenever a relevant task workspace SSE event arrives
   useEffect(() => {
     if (!conversationId || !lastWorkspaceEvent) return
-    void api
-      .getConversation(conversationId)
-      .then((updated) => {
-        setConversation(updated)
-        if (inspectTask) {
-          const refreshed = updated.messages.find((m) => m.task_id === inspectTask.id)?.task
-          if (refreshed) setInspectTask(refreshed)
-        }
-      })
-      .catch(() => {})
-  }, [conversationId, lastWorkspaceEvent?.event_id])
+    const eventTaskId = lastWorkspaceEvent.task_id
+    if (
+      eventTaskId &&
+      conversation?.messages?.length &&
+      !conversation.messages.some((m) => m.task_id === eventTaskId)
+    ) {
+      return
+    }
+    scheduleConversationRefresh(conversationId)
+  }, [conversationId, lastWorkspaceEvent?.event_id, scheduleConversationRefresh])
 
   // Direct SSE stream for any running task in the current thread
   const runningTaskIds = (conversation?.messages || [])
@@ -147,18 +190,18 @@ export function ChatWorkspacePage() {
       subscribeSSE(
         `/tasks/${tid}/events`,
         () => {
-          void api.getConversation(conversationId).then(setConversation).catch(() => {})
+          scheduleConversationRefresh(conversationId)
         },
         () => {
-          void api.getConversation(conversationId).then(setConversation).catch(() => {})
-          void refreshConversations()
+          scheduleConversationRefresh(conversationId)
+          void refreshConversations(true)
         },
       ),
     )
     return () => {
       unsubs.forEach((u) => u())
     }
-  }, [conversationId, runningTaskIds.join(','), refreshConversations])
+  }, [conversationId, runningTaskIds.join(','), refreshConversations, scheduleConversationRefresh])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -274,14 +317,43 @@ export function ChatWorkspacePage() {
         navigate(`/c/${targetConvId}`)
       }
       setPrompt('')
+      // Optimistically show the user's message immediately for instant feedback
+      const optimisticId = `optimistic-${Date.now()}`
+      const nowIso = new Date().toISOString()
+      setConversation((prev) =>
+        prev && prev.id === targetConvId
+          ? {
+              ...prev,
+              message_count: prev.message_count + 1,
+              messages: [
+                ...prev.messages,
+                {
+                  id: optimisticId,
+                  conversation_id: targetConvId,
+                  role: 'user',
+                  content: text,
+                  task_id: null,
+                  artifacts_json: {},
+                  task: null,
+                  created_at: nowIso,
+                },
+              ],
+            }
+          : prev,
+      )
       await (selectedKbIds.length > 0
         ? api.sendChatMessage(targetConvId, text, priority, selectedKbIds)
         : api.sendChatMessage(targetConvId, text, priority))
       const detail = await api.getConversation(targetConvId)
-      setConversation(detail)
-      await refreshConversations()
+      if (activeConvIdRef.current === targetConvId || !conversationId) {
+        setConversation(detail)
+      }
+      void refreshConversations(true)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send message')
+      if (conversationId) {
+        void loadConversation(conversationId)
+      }
     } finally {
       setSending(false)
     }

@@ -72,6 +72,7 @@ export function Layout() {
     markRead,
     markAllRead,
     refreshConversations,
+    setConversations,
   } = useAuth()
   const [bellOpen, setBellOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -95,29 +96,43 @@ export function Layout() {
   const pendingShareCount = workspaceData?.pending_incoming_shares || 0
 
   const handleRenameSave = async (convId: string) => {
-    if (!editingTitle.trim()) {
+    const nextTitle = editingTitle.trim()
+    if (!nextTitle) {
       setEditingConvId(null)
       return
     }
-    await api.updateConversation(convId, { title: editingTitle.trim() })
     setEditingConvId(null)
-    await refreshConversations()
+    setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, title: nextTitle } : c)))
+    try {
+      await api.updateConversation(convId, { title: nextTitle })
+    } finally {
+      void refreshConversations(true)
+    }
   }
 
   const handleTogglePin = async (conv: ConversationSummary, e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
-    await api.updateConversation(conv.id, { pinned: !conv.pinned })
-    await refreshConversations()
+    const nextPinned = !conv.pinned
+    setConversations((prev) => prev.map((c) => (c.id === conv.id ? { ...c, pinned: nextPinned } : c)))
+    try {
+      await api.updateConversation(conv.id, { pinned: nextPinned })
+    } finally {
+      void refreshConversations(true)
+    }
   }
 
   const handleDeleteConv = async (convId: string, e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
-    await api.deleteConversation(convId)
-    await refreshConversations()
+    setConversations((prev) => prev.filter((c) => c.id !== convId))
     if (conversationId === convId) {
       navigate('/')
+    }
+    try {
+      await api.deleteConversation(convId)
+    } finally {
+      void refreshConversations(true)
     }
   }
 

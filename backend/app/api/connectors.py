@@ -66,12 +66,26 @@ def get_connector_catalog(
 ):
     """Return all registered connectors, sanitized connection status, and tool metadata."""
     registry = get_connector_registry()
+    user_conns = {
+        c.provider: c
+        for c in db.query(OAuthConnection).filter(OAuthConnection.user_id == current_user.id).all()
+    }
     items = []
     for connector in registry.list_connectors():
+        conn = user_conns.get(connector.manifest.provider_id)
+        conn_status = {
+            "connected": bool(conn and conn.status == "CONNECTED"),
+            "status": conn.status if conn else "DISCONNECTED",
+            "provider_email": conn.provider_email if conn else None,
+            "granted_scopes": list(conn.granted_scopes or []) if conn else [],
+            "token_expires_at": conn.token_expires_at.isoformat() if conn and conn.token_expires_at else None,
+            "has_refresh_token": bool(conn and conn.encrypted_refresh_token),
+            "updated_at": conn.updated_at.isoformat() if conn else None,
+        }
         items.append(
             {
                 "manifest": connector.manifest.to_dict(),
-                "connection": connector.get_connection_status(db, user_id=current_user.id),
+                "connection": conn_status,
                 "tools": [
                     {
                         "name": t.name,

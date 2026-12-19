@@ -6,10 +6,10 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.agent.orchestrator import probe_contained_action, schedule_task_execution
-from app.api.serializers import serialize_task_detail, serialize_task_summary
+from app.api.serializers import serialize_task_detail, serialize_task_summaries, serialize_task_summary
 from app.core.database import SessionLocal, get_db
 from app.core.rate_limit import rate_limit
-from app.core.security import get_current_user
+from app.core.security import authenticate_sse_user, get_current_user
 from app.models.security import Event, Incident, SecurityDecision
 from app.models.task import Task
 from app.models.user import User
@@ -41,22 +41,38 @@ def dashboard_summary(
     db: Session = Depends(get_db),
 ):
     """Return security posture and execution summary strictly scoped to the authenticated user."""
-    tasks = (
-        db.query(Task)
+    task_status_rows = (
+        db.query(Task.id, Task.status, Task.is_contained)
         .filter(Task.user_id == current_user.id)
         .order_by(Task.created_at.desc())
         .all()
     )
-    decisions = (
-        db.query(SecurityDecision)
+    recent_tasks = (
+        db.query(Task)
+        .filter(Task.user_id == current_user.id)
+        .order_by(Task.created_at.desc())
+        .limit(6)
+        .all()
+    )
+    decision_rows = (
+        db.query(
+            SecurityDecision.id,
+            SecurityDecision.task_id,
+            SecurityDecision.action_id,
+            SecurityDecision.decision,
+            SecurityDecision.risk_score,
+            SecurityDecision.reason_codes,
+            SecurityDecision.explanation,
+            SecurityDecision.approved_at,
+            SecurityDecision.created_at,
+        )
         .filter(SecurityDecision.user_id == current_user.id)
         .order_by(SecurityDecision.created_at.desc())
         .all()
     )
-    incidents = (
-        db.query(Incident)
+    incident_statuses = (
+        db.query(Incident.status)
         .filter(Incident.user_id == current_user.id)
-        .order_by(Incident.created_at.desc())
         .all()
     )
     events = (
@@ -68,18 +84,18 @@ def dashboard_summary(
     )
 
     active_statuses = {"QUEUED", "PLANNING", "RUNNING", "WAITING_APPROVAL", "WAITING_SCOPE_AMENDMENT"}
-    active_tasks = sum(1 for t in tasks if t.status in active_statuses)
-    completed_tasks = sum(1 for t in tasks if t.status in ("COMPLETED", "PARTIALLY_COMPLETED"))
-    contained_tasks = sum(1 for t in tasks if t.is_contained or t.status == "CONTAINED")
-    waiting_approvals = sum(1 for t in tasks if t.status in ("WAITING_APPROVAL", "WAITING_SCOPE_AMENDMENT"))
+    active_tasks = sum(1 for _, st, _ in task_status_rows if st in active_statuses)
+    completed_tasks = sum(1 for _, st, _ in task_status_rows if st in ("COMPLETED", "PARTIALLY_COMPLETED"))
+    contained_tasks = sum(1 for _, st, is_c in task_status_rows if is_c or st == "CONTAINED")
+    waiting_approvals = sum(1 for _, st, _ in task_status_rows if st in ("WAITING_APPROVAL", "WAITING_SCOPE_AMENDMENT"))
 
-    allowed_count = sum(1 for d in decisions if d.decision == "ALLOW")
-    blocked_count = sum(1 for d in decisions if d.decision == "DENY")
-    approval_count = sum(1 for d in decisions if d.decision in ("REQUIRE_APPROVAL", "REQUIRE_SCOPE_AMENDMENT"))
-    open_incidents = sum(1 for i in incidents if i.status in ("OPEN", "CONTAINED"))
+    allowed_count = sum(1 for d in decision_rows if d.decision == "ALLOW")
+    blocked_count = sum(1 for d in decision_rows if d.decision == "DENY")
+    approval_count = sum(1 for d in decision_rows if d.decision in ("REQUIRE_APPROVAL", "REQUIRE_SCOPE_AMENDMENT"))
+    open_incidents = sum(1 for (st,) in incident_statuses if st in ("OPEN", "CONTAINED"))
 
     risk_dist = {"low": 0, "medium": 0, "high": 0, "critical": 0}
-    for d in decisions:
+    for d in decision_rows:
         if d.risk_score >= 85:
             risk_dist["critical"] += 1
         elif d.risk_score >= 65:
@@ -90,11 +106,11 @@ def dashboard_summary(
             risk_dist["low"] += 1
 
     agent_status = "IDLE"
-    if any(t.status in ("RUNNING", "PLANNING") for t in tasks):
+    if any(st in ("RUNNING", "PLANNING") for _, st, _ in task_status_rows):
         agent_status = "RUNNING"
     elif waiting_approvals > 0:
         agent_status = "WAITING_APPROVAL"
-    elif any(t.status == "CONTAINED" for t in tasks):
+    elif any(st == "CONTAINED" for _, st, _ in task_status_rows):
         agent_status = "CONTAINED"
 
     pending_approvals = [
@@ -108,7 +124,7 @@ def dashboard_summary(
             "explanation": d.explanation,
             "created_at": d.created_at.isoformat(),
         }
-        for d in decisions
+        for d in decision_rows
         if d.decision in ("REQUIRE_APPROVAL", "REQUIRE_SCOPE_AMENDMENT") and d.approved_at is None
     ]
 
@@ -127,7 +143,7 @@ def dashboard_summary(
             "open_incidents": open_incidents,
         },
         "risk_distribution": risk_dist,
-        "recent_tasks": [serialize_task_summary(t).model_dump() for t in tasks[:6]],
+        "recent_tasks": [s.model_dump() for s in serialize_task_summaries(db, recent_tasks)],
         "recent_events": [
             {
                 "event_id": e.id,
@@ -180,7 +196,7 @@ def list_tasks(
     if status_filter:
         query = query.filter(Task.status == status_filter)
     tasks = query.order_by(Task.created_at.desc()).all()
-    return [serialize_task_summary(t) for t in tasks]
+    return serialize_task_summaries(db, tasks)
 
 
 @router.get("/tasks/{task_id}", response_model=TaskDetailResponse)
@@ -301,10 +317,10 @@ def probe_task_containment(
 async def task_events_sse(
     task_id: str,
     request: Request,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
 ):
-    get_owned_task(db, task_id, current_user)
+    current_user = authenticate_sse_user(request)
+    with SessionLocal() as db:
+        get_owned_task(db, task_id, current_user)
     last_event_id = request.headers.get("Last-Event-ID")
 
     async def event_generator():

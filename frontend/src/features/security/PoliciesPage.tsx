@@ -1,14 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Edit3, Save, ShieldCheck, X } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, getCachedData } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import type { Policy } from '@/types'
 import { Button, Card, StatusPill } from '@/components/ui/primitives'
 
 export function PoliciesPage() {
   const { user } = useAuth()
-  const [policies, setPolicies] = useState<Policy[]>([])
-  const [loading, setLoading] = useState(true)
+  const [policies, setPolicies] = useState<Policy[]>(() => getCachedData<Policy[]>('/policies') ?? [])
+  const [loading, setLoading] = useState(() => !getCachedData<Policy[]>('/policies'))
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draftDescription, setDraftDescription] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -30,10 +30,13 @@ export function PoliciesPage() {
 
   const togglePolicy = async (pol: Policy) => {
     setError(null)
+    const nextEnabled = !pol.enabled
+    setPolicies((prev) => prev.map((p) => (p.id === pol.id ? { ...p, enabled: nextEnabled } : p)))
     try {
-      const updated = await api.updatePolicy(pol.id, { enabled: !pol.enabled })
+      const updated = await api.updatePolicy(pol.id, { enabled: nextEnabled })
       setPolicies((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
     } catch (err) {
+      setPolicies((prev) => prev.map((p) => (p.id === pol.id ? pol : p)))
       setError(err instanceof Error ? err.message : 'Unable to update policy')
     }
   }

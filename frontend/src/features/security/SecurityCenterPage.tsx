@@ -1,20 +1,26 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, BookOpen, CheckCircle2, Lock, ShieldAlert, Unlock, XCircle } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, getCachedData } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import type { DashboardSummary, SecurityDecision, WorkspaceData } from '@/types'
 import { Button, Card, CardHeader, StatusPill } from '@/components/ui/primitives'
 import { formatDateTime } from '@/lib/utils'
 
 export function SecurityCenterPage() {
-  const { lastWorkspaceEvent } = useAuth()
-  const [summary, setSummary] = useState<DashboardSummary | null>(null)
-  const [decisions, setDecisions] = useState<SecurityDecision[]>([])
-  const [workspaceData, setWorkspaceData] = useState<WorkspaceData | null>(null)
+  const { lastWorkspaceEvent, workspaceData: authWorkspaceData } = useAuth()
+  const [summary, setSummary] = useState<DashboardSummary | null>(() => getCachedData<DashboardSummary>('/dashboard/summary') ?? null)
+  const [decisions, setDecisions] = useState<SecurityDecision[]>(() => getCachedData<SecurityDecision[]>('/security/decisions') ?? [])
+  const [workspaceData, setWorkspaceData] = useState<WorkspaceData | null>(
+    () => authWorkspaceData ?? getCachedData<WorkspaceData>('/workspace/data') ?? null,
+  )
   const [decisionFilter, setDecisionFilter] = useState<string>('ALL')
   const [minRisk, setMinRisk] = useState<number>(0)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => !getCachedData<DashboardSummary>('/dashboard/summary'))
+
+  useEffect(() => {
+    if (authWorkspaceData) setWorkspaceData(authWorkspaceData)
+  }, [authWorkspaceData])
 
   const load = useCallback(async () => {
     try {
@@ -36,7 +42,15 @@ export function SecurityCenterPage() {
 
   useEffect(() => {
     void load()
-  }, [load, lastWorkspaceEvent?.event_id])
+  }, [load])
+
+  useEffect(() => {
+    if (!lastWorkspaceEvent) return
+    const timer = window.setTimeout(() => {
+      void load()
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [lastWorkspaceEvent?.event_id, load])
 
   const handleRestore = async (taskId: string) => {
     await api.restoreContainment(taskId, 'Restored from Security Center after operator review.')

@@ -6,7 +6,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import authenticate_sse_user, get_current_user
 from app.models.common import utcnow
 from app.models.security import Notification
 from app.models.user import User
@@ -19,25 +19,27 @@ router = APIRouter(tags=["events"])
 @router.get("/events/stream")
 async def workspace_event_stream(
     request: Request,
-    current_user: User = Depends(get_current_user),
 ):
     """Workspace-wide SSE stream delivering live notifications and progress across tasks."""
-    queue = broadcaster.subscribe_user(current_user.id)
+    current_user = authenticate_sse_user(request)
+    user_id = current_user.id
+    user_env = current_user.environment
+    queue = broadcaster.subscribe_user(user_id)
 
     async def event_generator():
         try:
-            yield f"event: connected\ndata: {json.dumps({'user_id': current_user.id, 'environment': current_user.environment})}\n\n"
+            yield f"event: connected\ndata: {json.dumps({'user_id': user_id, 'environment': user_env})}\n\n"
             while True:
                 if await request.is_disconnected():
                     break
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=15.0)
-                    if item.get("environment") == current_user.environment:
+                    if item.get("environment") == user_env:
                         yield f"id: {item.get('event_id', '')}\nevent: workspace_event\ndata: {json.dumps(item)}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
         finally:
-            broadcaster.unsubscribe_user(current_user.id, queue)
+            broadcaster.unsubscribe_user(user_id, queue)
 
     return StreamingResponse(
         event_generator(),

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { CheckCircle2, ExternalLink, KeyRound, Plug, RefreshCw, ShieldCheck, Unplug } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, getCachedData } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import { Button, Card, CardHeader, StatusPill } from '@/components/ui/primitives'
 import { formatDateTime } from '@/lib/utils'
@@ -10,15 +10,17 @@ import type { ConnectorStatus } from '@/types'
 export function ConnectorsPage() {
   const { refreshWorkspace } = useAuth()
   const [searchParams] = useSearchParams()
-  const [statusData, setStatusData] = useState<ConnectorStatus | null>(null)
+  const [statusData, setStatusData] = useState<ConnectorStatus | null>(
+    () => getCachedData<ConnectorStatus>('/connectors/status') ?? null,
+  )
   const [catalog, setCatalog] = useState<
     Awaited<ReturnType<typeof api.getConnectorCatalog>>['connectors']
-  >([])
+  >(() => getCachedData<{ connectors: Awaited<ReturnType<typeof api.getConnectorCatalog>>['connectors'] }>('/connectors/catalog')?.connectors ?? [])
   const [tokenInputs, setTokenInputs] = useState<Record<string, string>>({})
   const [syncedList, setSyncedList] = useState<
     Array<{ id: string; external_id: string; title: string; resource_type: string }>
   >([])
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => !getCachedData<ConnectorStatus>('/connectors/status'))
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(
     searchParams.get('connected') ? 'Google Workspace connected successfully.' : null,

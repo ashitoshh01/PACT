@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 import json
 import logging
 import re
+import time
 from typing import Any, Optional
 
 import httpx
@@ -386,13 +387,8 @@ def _rule_based_intent_plan(
             query = f"from:@{domain_match.group(1)}"
         elif from_name_match:
             query = f"from:{from_name_match.group(1).strip()}"
-        elif any(k in lower for k in ("starred", "important", "imp", "priority")):
-            if "starred" in lower and any(k in lower for k in ("important", "imp", "priority", "more")):
-                query = "in:inbox (is:important OR is:starred)"
-            elif "starred" in lower:
-                query = "in:inbox is:starred"
-            else:
-                query = "in:inbox is:important"
+        elif any(k in lower for k in ("starred", "important", "imp", "priority")) and "more" in lower:
+            query = "in:inbox (is:important OR is:starred)"
         else:
             query = "in:inbox"
 
@@ -804,19 +800,43 @@ class FallbackLLMRouter:
         return None
 
 
-async def check_llm_status() -> dict[str, Any]:
+_LLM_STATUS_CACHE: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
+_LLM_STATUS_TTL_SECONDS = 30.0
+_LLM_STATUS_MISS_TTL_SECONDS = 60.0
+
+
+async def check_llm_status(force_refresh: bool = False) -> dict[str, Any]:
     settings = get_settings()
     primary = settings.effective_primary_llm
     fallback = settings.effective_fallback_llm
     openai_configured = bool(settings.effective_openai_api_key)
     gemini_configured = bool(settings.effective_gemini_api_key)
 
+    cache_key = (
+        primary,
+        fallback,
+        settings.OLLAMA_BASE_URL.rstrip("/"),
+        settings.OLLAMA_MODEL,
+    )
+    now = time.monotonic()
+    if not force_refresh:
+        cached = _LLM_STATUS_CACHE.get(cache_key)
+        if cached is not None and cached[0] > now:
+            result = dict(cached[1])
+            result["gemini_configured"] = gemini_configured
+            result["openai_configured"] = openai_configured
+            return result
+
     ollama_reachable = False
     ollama_model_ready = False
     ollama_models: list[str] = []
-    if primary != "deterministic":
+    should_probe_ollama = primary != "deterministic" and (
+        force_refresh or primary == "ollama" or (not gemini_configured and not openai_configured)
+    )
+    if should_probe_ollama:
+        probe_timeout = 1.5 if primary == "ollama" else 0.75
         try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
+            async with httpx.AsyncClient(timeout=probe_timeout) as client:
                 resp = await client.get(f"{settings.OLLAMA_BASE_URL.rstrip('/')}/api/tags")
                 if resp.status_code == 200:
                     ollama_reachable = True
@@ -845,7 +865,7 @@ async def check_llm_status() -> dict[str, Any]:
     else:
         active_mode, active_model = "deterministic_intent", "rule_based_intent"
 
-    return {
+    status_payload = {
         "configured_provider": primary,
         "fallback_provider": fallback,
         "active_mode": active_mode,
@@ -858,3 +878,6 @@ async def check_llm_status() -> dict[str, Any]:
         "openai_configured": openai_configured,
         "openai_model": settings.OPENAI_MODEL,
     }
+    ttl = _LLM_STATUS_TTL_SECONDS if ollama_reachable else _LLM_STATUS_MISS_TTL_SECONDS
+    _LLM_STATUS_CACHE[cache_key] = (now + ttl, status_payload)
+    return status_payload

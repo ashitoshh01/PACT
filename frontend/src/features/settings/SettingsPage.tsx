@@ -1,15 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Cpu, RefreshCw, ShieldCheck } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, getCachedData } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import { Button, Card, RoleBadge } from '@/components/ui/primitives'
 import type { WorkspaceData } from '@/types'
 
 export function SettingsPage() {
-  const { user } = useAuth()
-  const [data, setData] = useState<WorkspaceData | null>(null)
+  const { user, workspaceData: authWorkspaceData, refreshWorkspace } = useAuth()
+  const [data, setData] = useState<WorkspaceData | null>(
+    () => authWorkspaceData ?? getCachedData<WorkspaceData>('/workspace/data') ?? null,
+  )
   const [failoverChain, setFailoverChain] = useState<string[]>([])
   const [testingLlm, setTestingLlm] = useState(false)
+
+  useEffect(() => {
+    if (authWorkspaceData) setData(authWorkspaceData)
+  }, [authWorkspaceData])
 
   const load = useCallback(async () => {
     const res = await api.getWorkspaceData()
@@ -25,7 +31,7 @@ export function SettingsPage() {
     try {
       const res = await api.testLlmRouter()
       setFailoverChain(res.failover_chain)
-      await load()
+      await refreshWorkspace(true)
     } finally {
       setTestingLlm(false)
     }

@@ -15,14 +15,7 @@ from app.services.automation_service import execute_automation, sync_automation_
 router = APIRouter(prefix="/automations", tags=["automations"])
 
 
-def _serialize_automation(db: Session, auto: Automation) -> dict[str, Any]:
-    runs = (
-        db.query(AutomationRun)
-        .filter(AutomationRun.automation_id == auto.id)
-        .order_by(AutomationRun.created_at.desc())
-        .limit(10)
-        .all()
-    )
+def _format_automation(auto: Automation, runs: list[AutomationRun]) -> dict[str, Any]:
     return {
         "id": auto.id,
         "name": auto.name,
@@ -49,6 +42,17 @@ def _serialize_automation(db: Session, auto: Automation) -> dict[str, Any]:
     }
 
 
+def _serialize_automation(db: Session, auto: Automation) -> dict[str, Any]:
+    runs = (
+        db.query(AutomationRun)
+        .filter(AutomationRun.automation_id == auto.id)
+        .order_by(AutomationRun.created_at.desc())
+        .limit(10)
+        .all()
+    )
+    return _format_automation(auto, runs)
+
+
 def _get_owned_automation(db: Session, auto_id: str, user: User) -> Automation:
     auto = db.get(Automation, auto_id)
     if auto is None or auto.owner_user_id != user.id:
@@ -61,13 +65,28 @@ def list_automations(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from collections import defaultdict
+
     rows = (
         db.query(Automation)
         .filter(Automation.owner_user_id == current_user.id)
         .order_by(Automation.updated_at.desc())
         .all()
     )
-    return [_serialize_automation(db, a) for a in rows]
+    if not rows:
+        return []
+    auto_ids = [a.id for a in rows]
+    runs_by_auto: dict[str, list[AutomationRun]] = defaultdict(list)
+    for r in (
+        db.query(AutomationRun)
+        .filter(AutomationRun.automation_id.in_(auto_ids))
+        .order_by(AutomationRun.created_at.desc())
+        .all()
+    ):
+        bucket = runs_by_auto[r.automation_id]
+        if len(bucket) < 10:
+            bucket.append(r)
+    return [_format_automation(a, runs_by_auto[a.id]) for a in rows]
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

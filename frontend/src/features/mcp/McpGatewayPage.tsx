@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Bot, Copy, KeyRound, Plus, Server, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, getCachedData } from '@/lib/api'
 import { Button, Card, CardHeader, StatusPill } from '@/components/ui/primitives'
 
 type AgentRow = Awaited<ReturnType<typeof api.listAgentClients>>['agents'][number]
 type UpstreamRow = Awaited<ReturnType<typeof api.listUpstreamServers>>['servers'][number]
 
 export function McpGatewayPage() {
-  const [agents, setAgents] = useState<AgentRow[]>([])
-  const [servers, setServers] = useState<UpstreamRow[]>([])
+  const [agents, setAgents] = useState<AgentRow[]>(() => getCachedData<{ agents: AgentRow[] }>('/agents')?.agents ?? [])
+  const [servers, setServers] = useState<UpstreamRow[]>(
+    () => getCachedData<{ servers: UpstreamRow[] }>('/agents/upstream-servers')?.servers ?? [],
+  )
   const [newKey, setNewKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)

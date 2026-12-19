@@ -185,14 +185,18 @@ def ensure_rebac_tuple(
 def get_user_team_ids(db: Session, user_id: str) -> dict[str, str]:
     """Return mapping of team_id -> membership role/name for teams the user belongs to or manages."""
     teams: dict[str, str] = {}
-    memberships = db.query(TeamMembership).filter(TeamMembership.user_id == user_id).all()
-    for m in memberships:
-        team = db.get(Team, m.team_id)
-        label = team.name if team else m.team_id
-        teams[m.team_id] = f"{m.team_role} of {label}"
-    managed = db.query(Team).filter(Team.manager_user_id == user_id).all()
-    for t in managed:
-        teams.setdefault(t.id, f"manager_of {t.name}")
+    joined = (
+        db.query(TeamMembership.team_id, TeamMembership.team_role, Team.name)
+        .outerjoin(Team, Team.id == TeamMembership.team_id)
+        .filter(TeamMembership.user_id == user_id)
+        .all()
+    )
+    for team_id, team_role, team_name in joined:
+        label = team_name if team_name else team_id
+        teams[team_id] = f"{team_role} of {label}"
+    managed = db.query(Team.id, Team.name).filter(Team.manager_user_id == user_id).all()
+    for t_id, t_name in managed:
+        teams.setdefault(t_id, f"manager_of {t_name}")
     return teams
 
 
@@ -343,25 +347,94 @@ def resolve_access(
 
 
 def list_accessible_resources(db: Session, user: User) -> list[dict[str, Any]]:
-    """List resources reachable by the user (filtered by active ReBAC tuples AND RBAC sensitivity ceiling)."""
+    """List resources reachable by the user (filtered by active ReBAC tuples AND RBAC sensitivity ceiling).
+
+    Uses constant batched queries instead of per-resource resolve_access() N+1 loops.
+    """
+    from collections import defaultdict
+    from sqlalchemy import and_, or_
+
     now = utcnow()
     profile = get_role_profile(db, user.role)
     role_max_rank = SENSITIVITY_RANK.get(profile.max_sensitivity, 1)
 
-    all_resources = db.query(ResourceRegistry).order_by(ResourceRegistry.updated_at.desc()).all()
+    user_teams = get_user_team_ids(db, user.id)
+    team_ids = list(user_teams.keys())
+
+    # Load all active ReBAC tuples relevant to this user (direct or via team membership) in 1 query
+    tuple_filters = [and_(RebacTuple.subject_type == "user", RebacTuple.subject_id == user.id)]
+    if team_ids:
+        tuple_filters.append(and_(RebacTuple.subject_type == "team", RebacTuple.subject_id.in_(team_ids)))
+    relevant_tuples = db.query(RebacTuple).filter(or_(*tuple_filters)).all()
+
+    direct_by_obj: dict[tuple[str, str], list[RebacTuple]] = defaultdict(list)
+    team_by_obj: dict[tuple[str, str], list[RebacTuple]] = defaultdict(list)
+    candidate_object_ids: set[str] = set()
+    for tup in relevant_tuples:
+        if not _is_not_expired(tup.expires_at, now):
+            continue
+        if not _relation_satisfies(tup.relation, "viewer"):
+            continue
+        key = (tup.object_type, tup.object_id)
+        candidate_object_ids.add(tup.object_id)
+        if tup.subject_type == "user":
+            direct_by_obj[key].append(tup)
+        else:
+            team_by_obj[key].append(tup)
+
+    # Load only resources owned by the user or referenced by active ReBAC tuples
+    res_filters = [ResourceRegistry.owner_user_id == user.id]
+    if candidate_object_ids:
+        res_filters.append(ResourceRegistry.external_id.in_(list(candidate_object_ids)))
+        res_filters.append(ResourceRegistry.id.in_(list(candidate_object_ids)))
+    all_resources = (
+        db.query(ResourceRegistry)
+        .filter(or_(*res_filters))
+        .order_by(ResourceRegistry.updated_at.desc())
+        .all()
+    )
+
     results: list[dict[str, Any]] = []
     for res in all_resources:
-        res_rank = SENSITIVITY_RANK.get(res.sensitivity, 1)
-        resolution = resolve_access(
-            db,
-            user=user,
-            required_relation="viewer",
-            object_type=res.resource_type,
-            object_id=res.external_id,
-        )
-        if not resolution.allowed:
+        matched_relation: Optional[str] = None
+        resolved_path: list[str] = []
+        via_delegation = False
+
+        if res.owner_user_id == user.id and _relation_satisfies("owner", "viewer"):
+            matched_relation = "owner"
+            resolved_path = [f"user:{user.email} --[owner]--> {res.resource_type}:{res.title}"]
+            via_delegation = False
+        else:
+            cand_keys = [(res.resource_type, res.external_id), (res.resource_type, res.id)]
+            direct_hit = None
+            for ck in cand_keys:
+                hits = direct_by_obj.get(ck)
+                if hits:
+                    direct_hit = hits[0]
+                    break
+            if direct_hit is not None:
+                matched_relation = direct_hit.relation
+                resolved_path = [f"user:{user.email} --[{direct_hit.relation}]--> {res.resource_type}:{res.title}"]
+                via_delegation = res.owner_user_id != user.id
+            else:
+                team_hit = None
+                for ck in cand_keys:
+                    hits = team_by_obj.get(ck)
+                    if hits:
+                        team_hit = hits[0]
+                        break
+                if team_hit is not None:
+                    matched_relation = team_hit.relation
+                    team_desc = user_teams.get(team_hit.subject_id, team_hit.subject_id)
+                    resolved_path = [
+                        f"user:{user.email} --[{team_desc}]--> team:{team_hit.subject_id} --[{team_hit.relation}]--> {res.resource_type}:{res.title}"
+                    ]
+                    via_delegation = res.owner_user_id != user.id
+
+        if matched_relation is None:
             continue
-        ceiling_blocked = res_rank > role_max_rank
+
+        res_rank = SENSITIVITY_RANK.get(res.sensitivity, 1)
         results.append(
             {
                 "id": res.id,
@@ -371,21 +444,19 @@ def list_accessible_resources(db: Session, user: User) -> list[dict[str, Any]]:
                 "owner_user_id": res.owner_user_id,
                 "sensitivity": res.sensitivity,
                 "web_view_link": res.web_view_link,
-                "relation": resolution.matched_relation,
-                "resolved_path": resolution.resolved_path,
-                "via_delegation": resolution.via_delegation,
-                "blocked_by_rbac_ceiling": ceiling_blocked,
+                "relation": matched_relation,
+                "resolved_path": resolved_path,
+                "via_delegation": via_delegation,
+                "blocked_by_rbac_ceiling": res_rank > role_max_rank,
                 "created_at": res.created_at.isoformat(),
                 "updated_at": res.updated_at.isoformat(),
             }
         )
 
-    # Clean up expired tuples lazily in display query results
-    _ = now
     return results
 
 
-def sync_pending_requests_for_user(db: Session, user: User) -> None:
+def sync_pending_requests_for_user(db: Session, user: User) -> bool:
     """Link any pending email-targeted share invitations to a newly registered or matching user."""
     email_norm = user.email.strip().lower()
     now = utcnow()
@@ -405,6 +476,7 @@ def sync_pending_requests_for_user(db: Session, user: User) -> None:
         changed = True
     if changed:
         db.flush()
+    return changed
 
 
 def create_share_request(

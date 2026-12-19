@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   Unlock,
 } from 'lucide-react'
-import { api, subscribeSSE } from '@/lib/api'
+import { api, getCachedData, invalidateApiCache, subscribeSSE } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import type { IncidentNodeData, TaskDetail } from '@/types'
 import { AttackChainGraph } from '@/components/AttackChainGraph'
@@ -23,8 +23,10 @@ export function TaskDetailPage() {
   const { taskId } = useParams<{ taskId: string }>()
   const { user } = useAuth()
   const navigate = useNavigate()
-  const [task, setTask] = useState<TaskDetail | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [task, setTask] = useState<TaskDetail | null>(() =>
+    taskId ? getCachedData<TaskDetail>(`/tasks/${taskId}`) ?? null : null,
+  )
+  const [loading, setLoading] = useState(() => !(taskId && getCachedData<TaskDetail>(`/tasks/${taskId}`)))
   const [error, setError] = useState<string | null>(null)
   const [selectedNode, setSelectedNode] = useState<IncidentNodeData | null>(null)
   const [actionLoading, setActionLoading] = useState(false)
@@ -54,10 +56,19 @@ export function TaskDetailPage() {
 
   useEffect(() => {
     if (!taskId) return
+    let timer: number | null = null
     const unsub = subscribeSSE(`/tasks/${taskId}/events`, () => {
-      void loadTask()
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        timer = null
+        invalidateApiCache([`/tasks/${taskId}`])
+        void loadTask()
+      }, 220)
     })
-    return () => unsub()
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+      unsub()
+    }
   }, [taskId, loadTask])
 
   const handleApproval = async (decisionId: string, approved: boolean) => {

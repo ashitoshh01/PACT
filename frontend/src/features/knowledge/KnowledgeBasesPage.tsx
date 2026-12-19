@@ -14,15 +14,15 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, getCachedData } from '@/lib/api'
 import type { KnowledgeBase } from '@/types'
 import { Button, Card, CardHeader, EmptyState, SensitivityBadge } from '@/components/ui/primitives'
 
 export function KnowledgeBasesPage() {
   const navigate = useNavigate()
-  const [bases, setBases] = useState<KnowledgeBase[]>([])
+  const [bases, setBases] = useState<KnowledgeBase[]>(() => getCachedData<KnowledgeBase[]>('/knowledge/bases') ?? [])
   const [search, setSearch] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => !getCachedData<KnowledgeBase[]>('/knowledge/bases'))
   const [error, setError] = useState<string | null>(null)
   const [showCreate, setShowCreate] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -41,7 +41,8 @@ export function KnowledgeBasesPage() {
   const [metadataMode, setMetadataMode] = useState<'disabled' | 'manual' | 'automatic'>('automatic')
 
   const loadBases = async (q?: string) => {
-    setLoading(true)
+    const key = q && q.trim() ? `/knowledge/bases?q=${encodeURIComponent(q.trim())}` : '/knowledge/bases'
+    if (!getCachedData<KnowledgeBase[]>(key)) setLoading(true)
     setError(null)
     try {
       const data = await api.listKnowledgeBases(q)

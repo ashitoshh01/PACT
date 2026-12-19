@@ -42,14 +42,115 @@ export function getStoredToken(): string | null {
 }
 
 export function setStoredToken(token: string | null): void {
+  const prev = localStorage.getItem(TOKEN_KEY)
   if (token) {
     localStorage.setItem(TOKEN_KEY, token)
   } else {
     localStorage.removeItem(TOKEN_KEY)
   }
+  if (prev !== token) {
+    clearApiCache()
+  }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+interface CacheEntry {
+  data: unknown
+  updatedAt: number
+}
+
+const _getCache = new Map<string, CacheEntry>()
+const _inflightGets = new Map<string, Promise<unknown>>()
+const CACHE_FRESH_MS = 2_500
+const CACHE_MAX_AGE_MS = 300_000
+const IS_TEST_ENV = import.meta.env.MODE === 'test'
+
+function cacheKey(path: string): string {
+  return `${getStoredToken() || 'anon'}::${path}`
+}
+
+export function getCachedData<T>(path: string): T | undefined {
+  if (IS_TEST_ENV) return undefined
+  const entry = _getCache.get(cacheKey(path))
+  if (!entry) return undefined
+  if (Date.now() - entry.updatedAt > CACHE_MAX_AGE_MS) {
+    _getCache.delete(cacheKey(path))
+    return undefined
+  }
+  return entry.data as T
+}
+
+export function setCachedData<T>(path: string, data: T): void {
+  if (IS_TEST_ENV) return
+  _getCache.set(cacheKey(path), { data, updatedAt: Date.now() })
+}
+
+export function invalidateApiCache(prefixes?: string[]): void {
+  if (!prefixes || prefixes.length === 0) {
+    _getCache.clear()
+    return
+  }
+  const tokenPrefix = `${getStoredToken() || 'anon'}::`
+  for (const key of Array.from(_getCache.keys())) {
+    if (!key.startsWith(tokenPrefix)) continue
+    const path = key.slice(tokenPrefix.length)
+    if (prefixes.some((p) => path.startsWith(p))) {
+      _getCache.delete(key)
+    }
+  }
+}
+
+export function clearApiCache(): void {
+  _getCache.clear()
+  _inflightGets.clear()
+}
+
+function invalidateForMutation(path: string): void {
+  if (path.startsWith('/auth/')) {
+    clearApiCache()
+  } else if (path.startsWith('/conversations')) {
+    invalidateApiCache(['/conversations', '/dashboard/summary', '/tasks'])
+  } else if (path.startsWith('/tasks')) {
+    invalidateApiCache(['/tasks', '/dashboard/summary', '/conversations', '/security/', '/audit'])
+  } else if (path.startsWith('/access')) {
+    invalidateApiCache(['/access/', '/workspace/data', '/notifications', '/knowledge/'])
+  } else if (path.startsWith('/connectors')) {
+    invalidateApiCache(['/connectors/', '/workspace/data', '/access/'])
+  } else if (path.startsWith('/automations')) {
+    invalidateApiCache(['/automations', '/workspace/data', '/tasks'])
+  } else if (path.startsWith('/policies')) {
+    invalidateApiCache(['/policies', '/audit'])
+  } else if (path.startsWith('/knowledge')) {
+    invalidateApiCache(['/knowledge/', '/workspace/data', '/access/'])
+  } else if (path.startsWith('/agents')) {
+    invalidateApiCache(['/agents'])
+  } else if (path.startsWith('/notifications')) {
+    invalidateApiCache(['/notifications'])
+  } else if (path.startsWith('/llm/')) {
+    invalidateApiCache(['/workspace/data'])
+  }
+}
+
+interface RequestOptions extends RequestInit {
+  /** Skip returning a fresh cached GET response (still updates cache with the result). */
+  forceRefresh?: boolean
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase()
+  const isCacheableGet = method === 'GET' && !IS_TEST_ENV && !path.startsWith('/audit/export')
+  const key = isCacheableGet ? cacheKey(path) : ''
+
+  if (isCacheableGet && !options.forceRefresh) {
+    const entry = _getCache.get(key)
+    if (entry && Date.now() - entry.updatedAt < CACHE_FRESH_MS) {
+      return entry.data as T
+    }
+    const pending = _inflightGets.get(key)
+    if (pending) {
+      return pending as Promise<T>
+    }
+  }
+
   const token = getStoredToken()
   const headers = new Headers(options.headers || {})
   if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
@@ -59,31 +160,51 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers.set('Authorization', `Bearer ${token}`)
   }
 
-  const resp = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-    credentials: 'include',
-  })
+  const { forceRefresh: _fr, ...fetchOptions } = options
+  const doFetch = (async () => {
+    const resp = await fetch(`${API_BASE}${path}`, {
+      ...fetchOptions,
+      headers,
+      credentials: 'include',
+    })
 
-  if (!resp.ok) {
-    let detail = `Request failed (${resp.status})`
-    try {
-      const data = await resp.json()
-      if (typeof data.detail === 'string') {
-        detail = data.detail
-      } else if (Array.isArray(data.detail) && data.detail[0]?.msg) {
-        detail = data.detail[0].msg
+    if (!resp.ok) {
+      let detail = `Request failed (${resp.status})`
+      try {
+        const data = await resp.json()
+        if (typeof data.detail === 'string') {
+          detail = data.detail
+        } else if (Array.isArray(data.detail) && data.detail[0]?.msg) {
+          detail = data.detail[0].msg
+        }
+      } catch {
+        // ignore non-json error body
       }
-    } catch {
-      // ignore non-json error body
+      throw new Error(detail)
     }
-    throw new Error(detail)
-  }
 
-  if (resp.status === 204) {
-    return undefined as T
+    if (resp.status === 204) {
+      if (method !== 'GET') invalidateForMutation(path)
+      return undefined as T
+    }
+    const json = (await resp.json()) as T
+    if (isCacheableGet) {
+      _getCache.set(key, { data: json, updatedAt: Date.now() })
+    } else if (method !== 'GET') {
+      invalidateForMutation(path)
+    }
+    return json
+  })()
+
+  if (isCacheableGet) {
+    _inflightGets.set(key, doFetch)
+    try {
+      return await doFetch
+    } finally {
+      _inflightGets.delete(key)
+    }
   }
-  return resp.json() as Promise<T>
+  return doFetch
 }
 
 export const api = {

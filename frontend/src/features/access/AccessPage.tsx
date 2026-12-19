@@ -10,7 +10,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, getCachedData, invalidateApiCache } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import { Button, Card, CardHeader, EmptyState, RoleBadge, SensitivityBadge, StatusPill } from '@/components/ui/primitives'
 import { formatDateTime } from '@/lib/utils'
@@ -18,8 +18,8 @@ import type { AccessOverview, AccessibleResource } from '@/types'
 
 export function AccessPage() {
   const { user, refreshWorkspace } = useAuth()
-  const [overview, setOverview] = useState<AccessOverview | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [overview, setOverview] = useState<AccessOverview | null>(() => getCachedData<AccessOverview>('/access/overview') ?? null)
+  const [loading, setLoading] = useState(() => !getCachedData<AccessOverview>('/access/overview'))
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -48,11 +48,15 @@ export function AccessPage() {
   const [testResourceId, setTestResourceId] = useState('')
   const [testResult, setTestResult] = useState<Awaited<ReturnType<typeof api.checkPermissionPath>> | null>(null)
 
-  const load = useCallback(async () => {
+  const initializedResourceRef = React.useRef(false)
+
+  const load = useCallback(async (force = false) => {
+    if (force) invalidateApiCache(['/access/overview'])
     try {
       const data = await api.getAccessOverview()
       setOverview(data)
-      if (!testResourceId && data.resources.length > 0) {
+      if (!initializedResourceRef.current && data.resources.length > 0) {
+        initializedResourceRef.current = true
         setTestResourceId(data.resources[0].external_id)
       }
       setError(null)
@@ -61,7 +65,7 @@ export function AccessPage() {
     } finally {
       setLoading(false)
     }
-  }, [testResourceId])
+  }, [])
 
   useEffect(() => {
     void load()
